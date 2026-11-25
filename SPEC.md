@@ -49,7 +49,7 @@ Each module belongs to one layer. `scripts/check.sh` reads this table.
 | L1 | `superchat-view.el` | 500 | the view registry and the built-in views |
 | L2 | `superchat-llm.el` | 450 | the only file that knows the bridge |
 | L2 | `superchat-permission.el` | 250 | levels, the decision for one tool call, asking |
-| L2 | `superchat-tools.el` | 1000 | the tool registry, running a tool, the built-in tools |
+| L2 | `superchat-tools.el` | 1150 | the tool registry, running a tool, the built-in tools |
 | L2 | `superchat-recall.el` | 200 | the three tools the model uses on the Tape |
 | L2 | `superchat-lint.el` | 150 | the checks of a file `edit` or `write` just saved |
 | L3 | `superchat-context.el` | 250 | the system prompt: rules files, skills catalog, notes, origin |
@@ -188,7 +188,7 @@ There is no "session" object and no "memory" store. A session is the
 | `note` | the conclusion | `(:title STRING)` |
 | `timer` | the task | `(:at TIME)`, `(:every SECONDS :from TIME)`, `(:daily "HH:MM")`, the last two with an optional `:until TIME`; `(:cancel t)` cancels `:refs` |
 | `inbox` | a message for the next run of its timeline | `(:source STRING :id STRING :unattended BOOL)` |
-| `event` | one line a person can read | `(:type STRING ...)`; types: `permission`, `cancelled`, `error`, `level`, `retry`, `interrupted`, `question`, `answer`, `sent`, `continued`, `paused`, `redirect`, `look-back`, `verdict`, `load` |
+| `event` | one line a person can read | `(:type STRING ...)`; types: `permission`, `cancelled`, `error`, `level`, `retry`, `interrupted`, `question`, `answer`, `sent`, `continued`, `paused`, `redirect`, `look-back`, `verdict`, `load`, `rework` |
 
 `:refs` names the entries an entry rests on: an anchor's summarised
 entries, a note's sources, an answer's tool results. A note among a
