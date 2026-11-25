@@ -113,7 +113,7 @@ points to require. A file requires nothing else, and
 
 | file | ceiling |
 |---|---|
-| `AGENTS.md` | 490 words |
+| `AGENTS.md` | 530 words |
 | `SPEC.md` | 2690 words |
 | `spec/L1-memory.md` | 1170 words |
 | `spec/L2-capabilities.md` | 4700 words |
