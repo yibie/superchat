@@ -1303,3 +1303,130 @@ DIR is no project: the .git is in a subdirectory."
                                   (superchat-test-tools--ok "load_tools" :names "sk")))
           (should (member "sk.two" (superchat-tool-offered "t")))))
     (superchat-tool-remove "sk.one") (superchat-tool-remove "sk.two")))
+
+;;; rework
+
+(defun superchat-test-tools--person (command fn)
+  "Run FN as the person's command COMMAND, with the command hooks."
+  (let ((this-command command))
+    (run-hooks 'pre-command-hook)
+    (funcall fn)
+    (run-hooks 'post-command-hook)))
+
+(defun superchat-test-tools--reworks ()
+  "The rework events of timeline \"t\"."
+  (seq-filter (lambda (e) (equal (plist-get (plist-get e :data) :type) "rework"))
+              (superchat-tape-entries :tape "t" :kinds '(event))))
+
+(ert-deftest superchat-tools-rework-is-recorded-once-per-tool-entry ()
+  (superchat-test-tools--in-scope
+    (let ((file (superchat-test-tools--write dir "r.txt" "hello\nworld\n")))
+      (let ((entry (superchat-test-tools--call "edit" :path "r.txt" :old "hello" :new "bye")))
+        (with-current-buffer (find-buffer-visiting file)
+          ;; Typing right after what the tool wrote, or elsewhere, is not rework.
+          (superchat-test-tools--person 'self-insert-command (lambda () (goto-char 4) (insert "!")))
+          (superchat-test-tools--person 'self-insert-command (lambda () (goto-char (point-max)) (insert "x")))
+          (should-not (superchat-test-tools--reworks))
+          (superchat-test-tools--person 'self-insert-command (lambda () (goto-char 2) (insert "Y")))
+          (let ((events (superchat-test-tools--reworks)))
+            (should (= (length events) 1))
+            (should (equal (plist-get (car events) :refs) (list (plist-get entry :id))))
+            (should (equal (plist-get (plist-get (car events) :data) :path) file))
+            (should-not (plist-get (plist-get (car events) :data) :undo))
+            (should (string-match-p (format "\\`The person changed what #%d changed in r.txt"
+                                            (plist-get entry :id))
+                                    (plist-get (car events) :text))))
+          (superchat-test-tools--person 'self-insert-command (lambda () (goto-char 2) (insert "Z")))
+          (should (= (length (superchat-test-tools--reworks)) 1)))))))
+
+(ert-deftest superchat-tools-rework-of-eval-elisp-and-undo ()
+  (superchat-test-tools--in-scope
+    (let ((b (generate-new-buffer "sc-rework")))
+      (unwind-protect
+          (progn
+            (with-current-buffer b (insert "a\n"))
+            (superchat-test-tools--ok "eval_elisp"
+                                      :code "(with-current-buffer \"sc-rework\" (goto-char (point-max)) (insert \"NEW\"))")
+            (with-current-buffer b
+              (superchat-test-tools--person 'undo (lambda () (delete-region 3 6))))
+            (let ((events (superchat-test-tools--reworks)))
+              (should (= (length events) 1))
+              (should (plist-get (plist-get (car events) :data) :undo))
+              (should (equal (plist-get (plist-get (car events) :data) :buffer) "sc-rework"))
+              (should (string-prefix-p "The person undid" (plist-get (car events) :text)))))
+        (kill-buffer b)))))
+
+(ert-deftest superchat-tools-rework-is-not-a-tool-a-timer-or-late ()
+  (superchat-test-tools--in-scope
+    (let ((file (superchat-test-tools--write dir "s.txt" "one two\n")))
+      (superchat-test-tools--call "edit" :path "s.txt" :old "one" :new "uno")
+      (with-current-buffer (find-buffer-visiting file)
+        ;; Another tool changing the same text is not the person.
+        (superchat-test-tools--ok "edit" :path "s.txt" :old "uno" :new "eins")
+        ;; Nor is a change between commands.
+        (let ((this-command nil))
+          (run-hooks 'pre-command-hook)
+          (goto-char 2) (insert "q"))
+        (run-hooks 'post-command-hook)
+        (should-not (superchat-test-tools--reworks))
+        ;; A day later it is no longer watched.
+        (let ((later (+ (float-time) 86401)))
+          (cl-letf (((symbol-function 'float-time) (lambda (&rest _) later)))
+            (superchat-test-tools--person 'self-insert-command (lambda () (goto-char 2) (insert "r")))))
+        (should-not (superchat-test-tools--reworks))
+        (set-buffer-modified-p nil)))))
+
+(ert-deftest superchat-tools-rework-is-not-typing-at-the-edges ()
+  (superchat-test-tools--in-scope
+    (let ((file (superchat-test-tools--write dir "e.txt" "aa hello bb\n")))
+      (superchat-test-tools--call "edit" :path "e.txt" :old "hello" :new "bye")
+      (with-current-buffer (find-buffer-visiting file)
+        ;; "aa bye bb": the tool wrote 4 to 7.  Type and delete a character
+        ;; right after it, then right before it.
+        (superchat-test-tools--person 'self-insert-command (lambda () (goto-char 7) (insert "x")))
+        (superchat-test-tools--person 'delete-backward-char (lambda () (delete-region 7 8)))
+        (superchat-test-tools--person 'self-insert-command (lambda () (goto-char 4) (insert "y")))
+        (superchat-test-tools--person 'delete-backward-char (lambda () (delete-region 4 5)))
+        (should (equal (buffer-string) "aa bye bb\n"))
+        (should-not (superchat-test-tools--reworks))))))
+
+(ert-deftest superchat-tools-rework-does-not-watch-what-changes-while-asking ()
+  (superchat-test-tools--in-scope
+    (superchat-permission-set "t" 'ask)
+    (let ((b (generate-new-buffer "sc-asking")))
+      (unwind-protect
+          (let ((superchat-permission-ask-function
+                 (lambda (&rest _) (with-current-buffer b (insert "typed while asked")) 'allow)))
+            (superchat-test-tools--ok "eval_elisp" :code "1")
+            (with-current-buffer b
+              (should-not superchat-tools--watches)
+              (superchat-test-tools--person 'self-insert-command (lambda () (goto-char 3) (insert "z"))))
+            (should-not (superchat-test-tools--reworks)))
+        (kill-buffer b)))))
+
+(ert-deftest superchat-tools-rework-ends-with-a-revert ()
+  (superchat-test-tools--in-scope
+    (let ((file (superchat-test-tools--write dir "v.txt" "one two\n")))
+      (superchat-test-tools--call "edit" :path "v.txt" :old "one" :new "uno")
+      (with-current-buffer (find-buffer-visiting file)
+        ;; The file changes on disk, so the revert changes the text.
+        (with-temp-file file (insert "ONE TWO\n"))
+        (superchat-test-tools--person 'revert-buffer (lambda () (revert-buffer t t)))
+        (should (equal (buffer-string) "ONE TWO\n"))
+        (superchat-test-tools--person 'self-insert-command (lambda () (goto-char 2) (insert "q")))
+        (should-not (superchat-test-tools--reworks))
+        (set-buffer-modified-p nil)))))
+
+(ert-deftest superchat-tools-rework-of-a-generated-buffer ()
+  (superchat-test-tools--in-scope
+    (let ((b (generate-new-buffer "sc-generated")))
+      (unwind-protect
+          (progn
+            (with-current-buffer b (setq buffer-read-only t))
+            (superchat-test-tools--ok "eval_elisp"
+                                      :code "(with-current-buffer \"sc-generated\" (let ((inhibit-read-only t)) (insert \"line one\\nline two\\n\")))")
+            (with-current-buffer b
+              (superchat-test-tools--person 'revert-buffer
+                                            (lambda () (let ((inhibit-read-only t)) (erase-buffer) (insert "fresh\n")))))
+            (should-not (superchat-test-tools--reworks)))
+        (kill-buffer b)))))

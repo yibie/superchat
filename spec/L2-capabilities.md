@@ -231,6 +231,18 @@ Three levels: `read-only`, `ask` (the default), `auto`. A tool has a class:
   `Interrupted by the user.`
 - `superchat-tool-call` remembers an `always` answer for that tool name in
   that timeline until Emacs exits, in a hash table, not on the Tape.
+- Rework: the text a tool changes while its function runs (not while the user is asked), in a live
+  buffer whose name does not begin with a space and that is not read-only
+  when the tool returns, is watched for a day
+  after its `tool` entry. A command of the person's that changes that text
+  (`this-command` set, no tool running, no revert), and not by typing just
+  before or after it, appends once per `tool` entry, after the command,
+  the `event` `The person changed what #ID changed in BUFFER, Ns later`
+  (`undid` for a command named with `undo`), data `(:type "rework" :buffer
+  NAME :path FILE :seconds N :undo BOOL)`, `:refs` that entry. A change
+  between commands (a timer, a process) is not the person's. An append that
+  fails is shown in the echo area, never signalled into the command. A
+  formatter run by the person's save counts as the person's.
 - Results longer than `superchat-tool-max-chars` (51200) are cut, and the
   text says how many characters were left out. A tool that cuts its own
   output keeps its text within that limit less a quarter of it, at most 1000 characters, the room

@@ -188,6 +188,9 @@ decided as a write: the user agrees to it first."
               (if (eq class (plist-get tool :class)) "" ", used outside the project")
               (superchat-permission-level tape))))))
 
+(defvar superchat-tools--running nil
+  "Non-nil while a tool's function runs; not while the person is asked.")
+
 (defun superchat-tools--start (tape call finish cancelled)
   "Start CALL for timeline TAPE.  FINISH is called with (TEXT ERRORP) once.
 CANCELLED is nil or a function that says whether the caller gave up while the
@@ -221,10 +224,106 @@ user was asked.  Return the tool's stop function or nil.  May signal."
                                                      name value)
                                       t))))))
         (if (plist-get tool :async)
-            (let ((stop (funcall (plist-get tool :function) args done)))
+            (let ((stop (let ((superchat-tools--running t))
+                          (funcall (plist-get tool :function) args done))))
               (and (functionp stop) stop))
-          (funcall done (funcall (plist-get tool :function) args))
+          (funcall done (let ((superchat-tools--running t))
+                          (funcall (plist-get tool :function) args)))
           nil))))))
+
+;;; Rework: the person changing what a tool changed
+
+(defconst superchat-tools--rework-seconds 86400
+  "How long after a tool changed text a change of the person's there is recorded.")
+
+(defvar superchat-tools--changes nil
+  "While a synchronous tool runs, a cons whose car lists (BUFFER BEG END),
+the regions it changed, BEG and END markers.")
+
+(defvar-local superchat-tools--watches nil
+  "Regions tools changed in this buffer: (BEG END CELL), CELL shared by the
+regions of one tool entry, (TAPE ID AT DONE).")
+
+(defvar superchat-tools--hits nil
+  "Watches the current command touched: (WATCH BUFFER UNDO).")
+
+(defun superchat-tools--changed (beg end _length)
+  "Note that the running tool changed BEG to END of the current buffer."
+  (when (and superchat-tools--running (not (string-prefix-p " " (buffer-name))))
+    (let ((head (car (car superchat-tools--changes))))
+      ;; Successive changes of one place make one region, not a marker each.
+      (if (and head (eq (car head) (current-buffer))
+               (<= beg (nth 2 head)) (>= end (nth 1 head)))
+          (progn (when (< beg (nth 1 head)) (set-marker (nth 1 head) beg))
+                 (when (> end (nth 2 head)) (set-marker (nth 2 head) end)))
+        ;; Text the person types at either edge stays outside the region.
+        (push (list (current-buffer) (copy-marker beg t) (copy-marker end))
+              (car superchat-tools--changes))))))
+
+(defun superchat-tools--watch (tape id changes)
+  "Watch CHANGES, the regions the call of tool entry ID of TAPE changed."
+  (let ((cell (list tape id (float-time) nil)))
+    (dolist (c changes)
+      ;; A read-only buffer is made by its mode (an agenda, a log), not
+      ;; edited: refreshing it is not rework.
+      (when (and (buffer-live-p (car c)) (not (buffer-local-value 'buffer-read-only (car c))))
+        (with-current-buffer (car c)
+          (push (list (nth 1 c) (nth 2 c) cell) superchat-tools--watches)
+          (add-hook 'before-change-functions #'superchat-tools--touched nil t))))
+    (when changes
+      (add-hook 'pre-command-hook #'superchat-tools--forget)
+      (add-hook 'post-command-hook #'superchat-tools--record))))
+
+(defun superchat-tools--overlaps (beg end wbeg wend)
+  "Whether a change of BEG to END touches the region WBEG to WEND.
+Typing just before or after the region continues it, so does not count."
+  (cond ((= wbeg wend) (and (<= beg wend) (<= wbeg end)))
+        ((= beg end) (and (< wbeg beg) (< beg wend)))
+        (t (and (< beg wend) (< wbeg end)))))
+
+(defun superchat-tools--touched (beg end)
+  "Note the watches a command of the person's touches with BEG to END."
+  (when (and this-command (not superchat-tools--running)
+             ;; Emacs 30 has only this name; later Emacs keeps it as an alias.
+             (not (with-suppressed-warnings ((obsolete revert-buffer-in-progress-p))
+                    revert-buffer-in-progress-p)))
+    (let ((now (float-time)))
+      (setq superchat-tools--watches
+            (cl-remove-if (lambda (w) (or (nth 3 (nth 2 w))
+                                          (> (- now (nth 2 (nth 2 w))) superchat-tools--rework-seconds)))
+                          superchat-tools--watches))
+      (dolist (w superchat-tools--watches)
+        (when (and (not (assq w superchat-tools--hits))
+                   (superchat-tools--overlaps beg end (marker-position (nth 0 w)) (marker-position (nth 1 w))))
+          (push (list w (current-buffer)
+                      (and (symbolp this-command) (string-match-p "undo" (symbol-name this-command))))
+                superchat-tools--hits))))))
+
+(defun superchat-tools--forget ()
+  "Changes made between commands, by timers and processes, are not the person's."
+  (setq superchat-tools--hits nil))
+
+(defun superchat-tools--record ()
+  "Append a `rework' event for each tool entry the command just touched, once."
+  (let ((hits (reverse superchat-tools--hits)))
+    (setq superchat-tools--hits nil)
+    (dolist (h hits)
+      (let* ((cell (nth 2 (car h))) (buffer (nth 1 h)))
+        (unless (nth 3 cell)
+          (setcar (nthcdr 3 cell) t)
+          (let ((file (buffer-file-name buffer))
+                (seconds (round (- (float-time) (nth 2 cell)))))
+            ;; Appending must not break the person's command; what fails is shown.
+            (condition-case err
+                (superchat-tape-append
+                 (nth 0 cell) 'event
+                 (format "The person %s what #%d changed in %s, %ds later"
+                         (if (nth 2 h) "undid" "changed") (nth 1 cell) (buffer-name buffer) seconds)
+                 :data (list :type "rework" :buffer (buffer-name buffer) :path file
+                             :seconds seconds :undo (and (nth 2 h) t))
+                 :refs (list (nth 1 cell)))
+              (error (message "Superchat: a change of yours was not recorded: %s"
+                              (error-message-string err))))))))))
 
 (defun superchat-tool-call (tape call on-result &optional cancelled offered)
   "Run CALL, (:id S :name S :args PLIST), for timeline TAPE.
@@ -238,7 +337,7 @@ question about it must wait (the ask function said `later'), nothing runs and
 ON-RESULT gets the `question' event instead.  Return nil, or
 a function that stops the tool: then nothing is appended and ON-RESULT is
 not called.  Whatever the tool or the user does, the result is an entry."
-  (let ((starting t) finished pending stop)
+  (let ((starting t) (changes (list nil)) finished pending stop)
     (cl-labels ((deliver (text errorp)
                   (funcall on-result
                            ;; A quit must not leave a call without its result.
@@ -249,11 +348,13 @@ not called.  Whatever the tool or the user does, the result is an entry."
                                   tape 'event (format "%s %s" (plist-get call :name) summary)
                                   :data (list :type "question" :call-id (plist-get call :id)
                                               :tool (plist-get call :name) :summary summary))
-                               (superchat-tape-append
-                                tape 'tool (superchat-tools--cut text)
-                                :data (list :call-id (plist-get call :id)
-                                            :name (plist-get call :name)
-                                            :error (and errorp t)))))))
+                               (let ((entry (superchat-tape-append
+                                             tape 'tool (superchat-tools--cut text)
+                                             :data (list :call-id (plist-get call :id)
+                                                         :name (plist-get call :name)
+                                                         :error (and errorp t)))))
+                                 (superchat-tools--watch tape (plist-get entry :id) (car changes))
+                                 entry)))))
                 (finish (text errorp)
                   (unless finished
                     (setq finished t)
@@ -268,8 +369,14 @@ not called.  Whatever the tool or the user does, the result is an entry."
             (fail (if (plist-get (gethash name superchat-tools--registry) :deferred)
                       (format "Error: %s is not loaded: call load_tools with its name first" name)
                     (format "Error: %s is not offered in this conversation" name)))
-          (condition-case err (setq stop (let ((inhibit-quit nil))
-                                           (superchat-tools--start tape call #'finish cancelled)))
+          (condition-case err (setq stop (let ((inhibit-quit nil)
+                                               (outer (not superchat-tools--changes))
+                                               (superchat-tools--changes changes))
+                                           (when outer (add-hook 'after-change-functions #'superchat-tools--changed))
+                                           (unwind-protect
+                                               (superchat-tools--start tape call #'finish cancelled)
+                                             (when outer
+                                               (remove-hook 'after-change-functions #'superchat-tools--changed)))))
             (error (fail (format "Error: %s" (error-message-string err))))
             (quit (fail "Interrupted by the user.")))))
       (setq starting nil)
