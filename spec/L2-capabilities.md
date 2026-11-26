@@ -16,8 +16,8 @@ requires `llm.el`.
   - MESSAGES: a list of `(:role user :text S)`,
     `(:role assistant :text S :calls CALLS)` and
     `(:role tool :call-id ID :name NAME :text S)`. A character no JSON
-    can carry (a raw byte, a lone surrogate) in any text or SYSTEM is sent
-    as U+FFFD.
+    can carry (a raw byte, a lone surrogate, a character past Unicode) in
+    any text or SYSTEM is sent as U+FFFD.
   - TOOLS: a list of `(:name S :description S :args ARGS)`, each of ARGS
     `(:name S :type string|number|boolean :description S :required BOOL)`.
     They become the bridge tools with a JSON-schema object as parameters.

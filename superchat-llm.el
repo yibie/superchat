@@ -211,9 +211,11 @@ MODEL's own), zero usage, stop reason \"toolUse\" or \"stop\", a timestamp."
          :timestamp (superchat-llm--now)))))
 
 (defconst superchat-llm--unsendable
-  (rx (any (#xd800 . #xdfff) (#x3fff80 . #x3fffff)))
-  "A character a request cannot carry as JSON: a lone surrogate, or a raw
-byte that was never decoded (text from a buffer of broken bytes).")
+  (rx (any (#xd800 . #xdfff) (#x110000 . #x3fffff)))
+  "A character a request cannot carry as JSON: a lone surrogate, or one past
+Unicode.  A raw byte that was never decoded is one (text from a buffer of
+broken bytes), and so is what bytes shaped like UTF-8 decode to in a binary
+file read as text.")
 
 (defun superchat-llm--clean (text)
   "TEXT with each character a request cannot carry replaced by U+FFFD."

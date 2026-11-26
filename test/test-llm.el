@@ -870,9 +870,12 @@ STATUS-LINE with JSON BODY.  Return (STARTS . R), R as `test-llm--ask'."
 
 (ert-deftest superchat-llm-text-a-request-cannot-carry-becomes-a-replacement ()
   ;; Text from a buffer of broken bytes holds raw bytes or a lone surrogate,
-  ;; which no JSON can carry: they go as U+FFFD, the rest stays.
-  (let* ((broken (concat "a" (string #x3fffed #x3fffa0) "b" (string #xd83d) "c😀"))
-         (clean "a\ufffd\ufffdb\ufffdc😀")
+  ;; and a binary file read as text holds characters past Unicode (bytes
+  ;; shaped like UTF-8 decode to them), which no JSON can carry: they go as
+  ;; U+FFFD, the rest stays, the last character of Unicode too.
+  (let* ((broken (concat "a" (string #x3fffed #x3fffa0) "b" (string #xd83d) "c😀"
+                         (string #x110000 #x200000 #x3fff7f #x10ffff)))
+         (clean "a\ufffd\ufffdb\ufffdc😀\ufffd\ufffd\ufffd\U0010ffff")
          (context (superchat-llm--context
                    (list (list :role 'user :text broken)
                          (list :role 'tool :call-id "c1" :name "eval_elisp" :text broken))
