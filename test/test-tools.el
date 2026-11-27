@@ -906,6 +906,13 @@ DIR is no project: the .git is in a subdirectory."
       (superchat-test-wait (lambda () got))
       (should (equal (plist-get got :text) "a.txt:1: needle")))))
 
+(ert-deftest superchat-tools-grep-failure-is-an-error-result ()
+  ;; grep ends with status 2 and no line: the call must still get its result.
+  (superchat-test-tools--in-scope
+    (superchat-test-tools--write dir "a.txt" "needle\n")
+    (should (string-match-p "grep exited with status 2"
+                            (superchat-test-tools--err "grep" :pattern "(needle")))))
+
 (ert-deftest superchat-tools-grep-stop-kills-grep ()
   (superchat-test-tools--in-scope
     ;; grep blocks on reading a named pipe no one writes to.

@@ -754,9 +754,12 @@ after the first batch.  Return a function that stops it."
                           (list "-e" (plist-get args :pattern)))
                   files limit deadline
                   (lambda (output why)
-                    (if (stringp why)
-                        (funcall done nil why)
-                      (funcall done (superchat-tools--grep-result output why limit deadline)))))))))
+                    ;; This runs in grep's sentinel: a signal here reaches no one.
+                    (let ((result (and (not (stringp why))
+                                       (condition-case err
+                                           (superchat-tools--grep-result output why limit deadline)
+                                         (error (setq why (error-message-string err)) nil)))))
+                      (if (stringp why) (funcall done nil why) (funcall done result)))))))))
 
 (superchat-tool-define
  "find" :class 'read
