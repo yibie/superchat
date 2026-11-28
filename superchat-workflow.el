@@ -17,6 +17,9 @@
 (require 'superchat-tools)
 (require 'superchat-agent)
 
+(defvar superchat-workflow-fixes 3
+  "How many times a model fixes a step tagged `fix' before the step fails.")
+
 (defun superchat-workflow--directory ()
   "The directory of the workflows."
   (expand-file-name "workflows/" superchat-directory))
@@ -65,7 +68,7 @@
                               "\\(\\(?:.\\|\n\\)*?\\)\\(?:^[ \t]*\\)#\\+end_src")
                       body)
         (list :kind (superchat-workflow--kind (match-string 1 body))
-              :code (match-string 2 body) :title title)
+              :code (match-string 2 body) :title title :model model)
       (let ((text (string-trim
                    (replace-regexp-in-string
                     "^[ \t]*:PROPERTIES:[ \t]*\n\\(?:.*\n\\)*?[ \t]*:END:[ \t]*\n?" ""
@@ -95,10 +98,15 @@
                          (line-beginning-position)
                        (point-max)))))
           (unless (member "skip" tags)
-            (push (superchat-workflow--step
-                   (string-trim heading)
-                   (buffer-substring-no-properties start end))
-                  steps))
+            (let ((step (superchat-workflow--step
+                         (string-trim heading)
+                         (buffer-substring-no-properties start end))))
+              (when (member "fix" tags)
+                (unless (eq (plist-get step :kind) 'shell)
+                  (error "Workflow step %s: only a shell step is fixed"
+                         (plist-get step :title)))
+                (setq step (plist-put step :fix t)))
+              (push step steps)))
           (goto-char end)))
       (nreverse steps))))
 
@@ -139,7 +147,8 @@
 (defun superchat-workflow--shell (code values directory done)
   "Run CODE with `shell-file-name' in DIRECTORY, VALUES in its environment.
 Only `input', `result', `date' and the `stepN' CODE names go in.  Call DONE
-with output, error; return a function that kills it."
+with output, error and, when it exited, its status; return a function that
+kills it."
   (let* ((buffer (generate-new-buffer " *superchat-workflow*"))
          (default-directory directory)
          (process-environment
@@ -170,7 +179,8 @@ with output, error; return a function that kills it."
                                                   out superchat-shell-seconds)))
                        ((and (eq (process-status process) 'exit) (zerop status))
                         (funcall done out nil))
-                       (t (funcall done nil (format "%s[exit status %s]" out status))))))))))
+                       (t (funcall done nil (format "%s[exit status %s]" out status)
+                                   (and (eq (process-status process) 'exit) status))))))))))
     (setq timer (run-at-time superchat-shell-seconds nil
                              (lambda () (when (process-live-p process)
                                           (setq timed-out t)
@@ -209,18 +219,10 @@ interrupts it also from a process sentinel or a timer."
   (let ((stop (cdr (assoc tape superchat-workflow--stops))))
     (when stop (funcall stop))))
 
-(cl-defun superchat-workflow-run (workflow input &key scope unattended on-done)
-  "Run WORKFLOW, a name or an Org file, on INPUT; return its new timeline.
-SCOPE is the timeline's, else that of `default-directory'.  ON-DONE
-gets `(:status done :output OUT)', `(:status failed :step N :error
-TEXT)', `(:status refused)' or `(:status cancelled)'."
-  (let* ((file (superchat-workflow--file workflow))
-         (steps (superchat-workflow-steps file))
-         (tape (superchat-tape-new-name))
-         (scope (or scope (superchat-tape-scope-of default-directory)))
-         (directory (file-name-directory file))
-         (outputs nil) (n 0) (ended nil) (kill nil))
-    (unless steps (user-error "Workflow %s has no steps" (file-name-base file)))
+(defun superchat-workflow--go (file steps input tape scope outputs unattended on-done)
+  "Run on TAPE in SCOPE the STEPS of FILE on INPUT after those with OUTPUTS."
+  (let ((directory (file-name-directory file))
+        (n (length outputs)) (fixes 0) (ended nil) (kill nil))
     (cl-labels
         ((finish (result)
            (unless ended
@@ -240,47 +242,59 @@ TEXT)', `(:status refused)' or `(:status cancelled)'."
                (when on-done (funcall on-done result)))))
          (fail (text) (finish (list :status 'failed :step n :error text)))
          (output (text)
-           (setq outputs (append outputs (list (or text ""))))
-           (next))
-         (code-output (text)
            (unless ended
+             (setq text (or text "") outputs (append outputs (list text)))
              (superchat-tape-append
               tape 'event (format "Workflow step %d: %s" n (truncate-string-to-width text 200))
               :data (list :type "workflow" :step n :output text) :scope scope)
-             (output text)))
-         (run-done (run)
+             (next)))
+         (run-done (run then)
            (cond ((plist-get run :paused) (fail "the run paused at its round limit"))
-                 ((eq (plist-get run :status) 'done) (output (plist-get run :text)))
+                 ((eq (plist-get run :status) 'done) (funcall then (plist-get run :text)))
                  (t (fail (or (plist-get run :error)
                               (format "the run ended %s" (plist-get run :status)))))))
+         (ask (step text then)
+           (setq kill nil)
+           (superchat-run tape text :scope scope :model (plist-get step :model)
+                          :unattended unattended :tools '(except "run_workflow")
+                          :on-done (lambda (run) (unless ended (run-done run then)))))
+         (fix (step err)
+           (setq fixes (1+ fixes))
+           (ask step (format (concat "Step %d of a workflow, the check below, exited 1. Fix"
+                                     " the work so that it passes; do not change the check."
+                                     "\n#+begin_src sh\n%s#+end_src\nThe end of its output:\n%s")
+                             n (plist-get step :code)
+                             (substring err (max 0 (- (length err) superchat-tool-max-chars))))
+                (lambda (_) (begin step))))
          (start (step)
            (let ((default-directory directory)
                  (values (superchat-workflow--values input outputs)))
              (pcase (plist-get step :kind)
                ('prompt
-                (setq kill nil)
-                (superchat-run
-                 tape (superchat-workflow--prompt step input outputs)
-                 :scope scope :model (plist-get step :model) :unattended unattended
-                 :tools '(except "run_workflow")
-                 :on-done (lambda (run) (unless ended (run-done run)))))
+                (ask step (superchat-workflow--prompt step input outputs) #'output))
                ('lisp
                 (setq kill nil)
-                (code-output (superchat-workflow--lisp (plist-get step :code) values)))
+                (output (superchat-workflow--lisp (plist-get step :code) values)))
                ('shell
                 (setq kill (superchat-workflow--shell
                             (plist-get step :code) values directory
-                            (lambda (out err) (unless ended
-                                                (if err (fail err) (code-output out))))))))))
+                            (lambda (out err &optional status)
+                              (cond (ended nil)
+                                    ((not err) (output out))
+                                    ((and (eql status 1) (plist-get step :fix)
+                                          (< fixes superchat-workflow-fixes))
+                                     (fix step err))
+                                    (t (fail err))))))))))
+         (begin (step)
+           (condition-case err (start step)
+             (quit (fail "Quit"))
+             (error (fail (error-message-string err)))))
          (next ()
            (cond (ended nil)
-                 ((= n (length steps))
+                 ((>= n (length steps))
                   (finish (list :status 'done :output (car (last outputs)))))
-                 (t (let ((step (nth n steps)))
-                      (setq n (1+ n))
-                      (condition-case err (start step)
-                        (quit (fail "Quit"))
-                        (error (fail (error-message-string err)))))))))
+                 (t (setq n (1+ n) fixes 0)
+                    (begin (nth (1- n) steps))))))
       ;; It ends before the step is stopped, so the step's own end is ignored.
       (push (cons tape (lambda ()
                          (unless ended
@@ -289,11 +303,53 @@ TEXT)', `(:status refused)' or `(:status cancelled)'."
                              (cond (k (funcall k))
                                    ((superchat-run-active tape) (superchat-cancel tape)))))))
             superchat-workflow--stops)
-      (if (condition-case nil (superchat-workflow--allowed file steps tape unattended)
+      (if (condition-case nil (superchat-workflow--allowed file (nthcdr n steps) tape unattended)
             (quit nil))
           (next)
         (finish (list :status 'refused))))
     tape))
+
+(cl-defun superchat-workflow-run (workflow input &key scope unattended on-done)
+  "Run WORKFLOW, a name or an Org file, on INPUT; return its new timeline.
+SCOPE is the timeline's, else that of `default-directory'.  ON-DONE
+gets `(:status done :output OUT)', `(:status failed :step N :error
+TEXT)', `(:status refused)' or `(:status cancelled)'."
+  (let* ((file (superchat-workflow--file workflow))
+         (steps (superchat-workflow-steps file))
+         (tape (superchat-tape-new-name))
+         (scope (or scope (superchat-tape-scope-of default-directory))))
+    (unless steps (user-error "Workflow %s has no steps" (file-name-base file)))
+    (superchat-tape-append tape 'event (format "Workflow %s started." (file-name-base file))
+                           :data (list :type "workflow" :file file :input (or input ""))
+                           :scope scope)
+    (superchat-workflow--go file steps input tape scope nil unattended on-done)))
+
+(defun superchat-workflow--state (tape)
+  "The start event of the workflow last started on TAPE and the outputs since.
+Nil when there is none or it ended `done'."
+  (let* ((events (seq-filter (lambda (e) (equal (plist-get (plist-get e :data) :type) "workflow"))
+                             (superchat-tape-entries :tape tape :kinds '(event))))
+         (start (car (last (seq-filter (lambda (e) (plist-get (plist-get e :data) :file))
+                                       events))))
+         (after (mapcar (lambda (e) (plist-get e :data)) (cdr (memq start events)))))
+    (and start
+         (not (equal (plist-get (car (last (seq-filter (lambda (d) (plist-get d :status)) after)))
+                                :status)
+                     "done"))
+         (cons start (delq nil (mapcar (lambda (d) (plist-get d :output)) after))))))
+
+(cl-defun superchat-workflow-resume (tape &key unattended on-done)
+  "Run on the workflow of TAPE from its first step with no output; return TAPE.
+ON-DONE as for `superchat-workflow-run'."
+  (let* ((state (superchat-workflow--state tape))
+         (data (plist-get (car state) :data))
+         (file (plist-get data :file)))
+    (cond ((not state) (user-error "No workflow to resume on %s" tape))
+          ((or (assoc tape superchat-workflow--stops) (superchat-run-active tape))
+           (user-error "Timeline %s is busy" tape))
+          ((superchat-question tape) (user-error "Answer the question on %s first" tape)))
+    (superchat-workflow--go file (superchat-workflow-steps file) (plist-get data :input) tape
+                            (plist-get (car state) :scope) (cdr state) unattended on-done)))
 
 ;;;###autoload
 (defun superchat-workflow-run-file (file input)

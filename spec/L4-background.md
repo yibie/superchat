@@ -104,9 +104,15 @@ it, nothing learns it.
   value as it is, another printed with `prin1`, C-g interrupting it; a shell step runs, asynchronously, with
   `shell-file-name` in the file's directory for at most
   `superchat-shell-seconds`, its output what it printed, failing when it
-  exits other than 0 or runs out of time. Lisp and `#PATH` see the file's directory as
-  `default-directory`; a step that signals as it starts fails. Each code step appends an `event` `(:type
-  "workflow" :step N :output STRING)`.
+  exits other than 0 or runs out of time. A shell step tagged `fix` (on
+  another step an error) that exits 1 goes first to a run as a prompt
+  step's, with its code and the last `superchat-tool-max-chars` of its
+  output, told to fix the work, not the check; that run done, the step
+  runs again, at most `superchat-workflow-fixes` (a `defvar`, 3) times. Lisp and `#PATH` see the file's directory as
+  `default-directory`; a step that signals as it starts fails. A run with
+  steps first appends an `event` `(:type "workflow" :file FILE :input
+  INPUT)`, and each step its output, `(:type "workflow" :step N :output
+  STRING)`.
 - Code runs with the person's rights in this Emacs, in no sandbox. Before
   any step, a workflow with code asks once, through
   `superchat-permission-ask` with tool name `workflow` and its code steps
@@ -119,6 +125,12 @@ it, nothing learns it.
   allowed to run, or `(:status cancelled)` after `(superchat-workflow-stop
   TAPE)`, which stops the step running; the end is also appended as an `event` `(:type
   "workflow" :status STATUS)`, and ON-DONE is called even when that fails.
+- `(superchat-workflow-resume TAPE &key unattended on-done)` → TAPE: the
+  workflow last started on TAPE, read from its file as it is now, goes on
+  after the steps with an output there, those outputs its `$stepN`, as a
+  run does, asking only about the code still to run. When it ended `done`
+  or never started, the timeline is busy or a question waits, a
+  `user-error`.
 - `(superchat-workflow-run-file FILE INPUT)`, an autoloaded command: runs any Org file
   as a workflow and shows its end with `message`.
 - Tool `run_workflow` (`name`, `input`), class `exec`, asynchronous: runs

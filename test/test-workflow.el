@@ -231,6 +231,7 @@
   (superchat-test-workflow--with
     (superchat-test-workflow--write "empty" "no heading\n")
     (should-error (superchat-workflow-run "empty" nil) :type 'user-error)
+    (should-not (superchat-tape-entries :kinds '(event)))
     (superchat-test-workflow--write "slow" "* S\n#+begin_src sh\nsleep 5\n#+end_src\n")
     (let ((superchat-permission-ask-function (lambda (&rest _) 'allow))
           (superchat-shell-seconds 0.2))
@@ -249,6 +250,141 @@
         (should (seq-find (lambda (e) (and (equal (plist-get e :scope) "/proj/")
                                            (not (equal (plist-get e :tape) "t"))))
                           (superchat-tape-entries :kinds '(event user))))))))
+
+(defconst superchat-test-workflow--check
+  (concat "* @m3 Check :fix:\n#+begin_src sh\necho run >> runs\n"
+          "if [ -f fixed ]; then echo ok; else touch fixed; echo broken; exit %s; fi\n"
+          "#+end_src\n")
+  "A step tagged fix that exits with a status the first time, then passes.")
+
+(ert-deftest superchat-workflow-a-check-that-exits-1-goes-to-a-model ()
+  (superchat-test-workflow--with
+    (superchat-test-workflow--write "w" (format superchat-test-workflow--check 1))
+    (let ((superchat-permission-ask-function (lambda (&rest _) 'allow)))
+      (superchat-test-script (list '(:text "fixed it"))
+        (should (equal (superchat-test-workflow--run "w" nil) '(:status done :output "ok\n")))
+        (should (= 1 (length superchat-test-requests)))
+        (let ((request (car superchat-test-requests)))
+          (should (equal (plist-get request :model) "m3"))
+          (should (string-match-p "do not change the check\\(.\\|\n\\)*broken"
+                                  (format "%s" (plist-get request :messages)))))))))
+
+(ert-deftest superchat-workflow-only-exit-1-of-a-fix-step-is-fixed ()
+  (superchat-test-workflow--with
+    (superchat-test-workflow--write "three" (format superchat-test-workflow--check 3))
+    (superchat-test-workflow--write "plain" "* C\n#+begin_src sh\nexit 1\n#+end_src\n")
+    (superchat-test-workflow--write "always" "* C :fix:\n#+begin_src sh\nexit 1\n#+end_src\n")
+    (superchat-test-workflow--write "lisp" "* L :fix:\n#+begin_src elisp\n1\n#+end_src\n")
+    (should-error (superchat-workflow-steps (superchat-workflow--file "lisp")))
+    (let ((superchat-permission-ask-function (lambda (&rest _) 'allow))
+          (superchat-workflow-fixes 2))
+      ;; No model is scripted: asking one would fail the test.
+      (should (equal (plist-get (superchat-test-workflow--run "three" nil) :status) 'failed))
+      (should (equal (plist-get (superchat-test-workflow--run "plain" nil) :status) 'failed))
+      (superchat-test-script (list '(:text "a") '(:text "b"))
+        (let ((result (superchat-test-workflow--run "always" nil)))
+          (should (equal (list (plist-get result :status) (plist-get result :step)) '(failed 1)))
+          (should (= 2 (length superchat-test-requests))))))))
+
+(ert-deftest superchat-workflow-stop-during-a-fix ()
+  (superchat-test-workflow--with
+    (superchat-test-workflow--write "w" (format superchat-test-workflow--check 1))
+    (let ((superchat-permission-ask-function (lambda (&rest _) 'allow))
+          (superchat-test-async t) result tape)
+      ;; Stopped once the model is asked, before it answers.
+      (superchat-test-script
+          (list (lambda (_) (run-at-time 0 nil (lambda () (superchat-workflow-stop tape)))
+                  '(:text "late")))
+        (setq tape (superchat-workflow-run "w" nil :on-done (lambda (r) (push r result))))
+        (superchat-test-wait (lambda () result))
+        (superchat-test-drain)
+        (should (equal result '((:status cancelled))))
+        (should-not (superchat-run-active tape))
+        ;; The fixing run was cancelled, so its answer never came.
+        (should-not (seq-find (lambda (e) (equal (plist-get e :text) "late"))
+                              (superchat-tape-entries :tape tape)))
+        (should (equal (with-temp-buffer
+                         (insert-file-contents (expand-file-name "workflows/runs" superchat-directory))
+                         (buffer-string))
+                       "run\n"))))))
+
+(ert-deftest superchat-workflow-resume-after-emacs-stopped ()
+  (superchat-test-workflow--with
+    (let ((file (superchat-test-workflow--write "w" "* Find $input\n* Sum $result of $input\n")))
+      ;; What a run left when Emacs stopped during its second step.
+      (superchat-tape-append "t" 'event "started" :scope "/p/"
+                             :data (list :type "workflow" :file file :input "cats"))
+      (superchat-tape-append "t" 'event "step 1" :scope "/p/"
+                             :data '(:type "workflow" :step 1 :output "found"))
+      (superchat-tape-append "t" 'user "Sum found of cats" :scope "/p/")
+      (superchat-tape-append "t" 'assistant "" :scope "/p/"
+                             :data '(:calls ((:id "c1" :name "read" :args (:path "x")))))
+      (superchat-test-script (list '(:text "summed"))
+        (let (result)
+          (should (equal (superchat-workflow-resume "t" :on-done (lambda (r) (setq result r)))
+                         "t"))
+          (superchat-test-wait (lambda () result))
+          (should (equal result '(:status done :output "summed")))
+          ;; The first step is not asked again.
+          (should (= 1 (length superchat-test-requests)))
+          (should (string-match-p "Sum found of cats"
+                                  (format "%s" (plist-get (car superchat-test-requests) :messages))))
+          (should (seq-find (lambda (e) (and (equal (plist-get e :scope) "/p/")
+                                             (equal (plist-get (plist-get e :data) :output) "summed")))
+                            (superchat-tape-entries :tape "t" :kinds '(event))))
+          (should (seq-find (lambda (e) (equal (plist-get (plist-get e :data) :type) "interrupted"))
+                            (superchat-tape-entries :tape "t" :kinds '(event))))
+          (should-error (superchat-workflow-resume "t") :type 'user-error))))))
+
+(ert-deftest superchat-workflow-resume-asks-only-about-code-still-to-run ()
+  (superchat-test-workflow--with
+    (let ((file (superchat-test-workflow--write
+                 "w" "* Code\n#+begin_src sh\necho x\n#+end_src\n* Ask $result\n"))
+          (superchat-permission-ask-function (lambda (&rest _) (error "Asked"))))
+      (superchat-tape-append "t" 'event "started" :scope "/p/"
+                             :data (list :type "workflow" :file file :input ""))
+      (superchat-tape-append "t" 'event "step 1" :scope "/p/"
+                             :data '(:type "workflow" :step 1 :output "x\n"))
+      (superchat-test-script (list '(:text "asked"))
+        (let (result)
+          (superchat-workflow-resume "t" :unattended t :on-done (lambda (r) (setq result r)))
+          (superchat-test-wait (lambda () result))
+          (should (equal result '(:status done :output "asked"))))))))
+
+(ert-deftest superchat-workflow-resume-after-a-failure ()
+  (superchat-test-workflow--with
+    (superchat-test-workflow--write
+     "w" "* One\n* Check\n#+begin_src sh\ntest -f ok\n#+end_src\n* Three $step1\n")
+    (let* ((asked 0)
+           (superchat-permission-ask-function (lambda (&rest _) (cl-incf asked) 'allow))
+           (tape nil) (result nil))
+      (superchat-test-script (list '(:text "one"))
+        (setq tape (superchat-workflow-run "w" nil :on-done (lambda (r) (setq result r))))
+        (superchat-test-wait (lambda () result))
+        (should (equal (plist-get result :step) 2)))
+      ;; Unattended, its code is refused again; that ending can be resumed too.
+      (superchat-workflow-resume tape :unattended t :on-done (lambda (r) (setq result r)))
+      (should (equal result '(:status refused)))
+      (with-temp-file (expand-file-name "workflows/ok" superchat-directory))
+      (superchat-test-script (list '(:text "three"))
+        (setq result nil)
+        (superchat-workflow-resume tape :on-done (lambda (r) (setq result r)))
+        (superchat-test-wait (lambda () result))
+        (should (equal result '(:status done :output "three")))
+        (should (= 1 (length superchat-test-requests)))
+        (should (string-match-p "Three one"
+                                (format "%s" (plist-get (car superchat-test-requests) :messages)))))
+      (should (= asked 2)))))
+
+(ert-deftest superchat-workflow-resume-refuses-what-it-cannot ()
+  (superchat-test-workflow--with
+    (superchat-test-workflow--write "w" "* S\n#+begin_src sh\nsleep 5\n#+end_src\n")
+    (should-error (superchat-workflow-resume "none") :type 'user-error)
+    (let ((superchat-permission-ask-function (lambda (&rest _) 'allow)) result)
+      (let ((tape (superchat-workflow-run "w" nil :on-done (lambda (r) (setq result r)))))
+        (should-error (superchat-workflow-resume tape) :type 'user-error)
+        (superchat-workflow-stop tape)
+        (superchat-test-wait (lambda () result))))))
 
 (provide 'test-workflow)
 ;;; test-workflow.el ends here

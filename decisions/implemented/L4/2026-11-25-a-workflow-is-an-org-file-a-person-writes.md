@@ -30,8 +30,9 @@ the one before on one new timeline; a heading tagged `skip` is left out.
   so the code the person allowed is the code that runs, whatever a model
   answered or what input the model passed.
 - The first failed step, or a run that does not end `done`, stops the
-  workflow; its end is an `event` of type `workflow`, as is each code
-  step's output.
+  workflow; its end is an `event` of type `workflow`, as are its start
+  and each step's output
+  (`2026-11-28-a-workflow-goes-on-from-the-tape.md`).
 - Code runs with the person's rights in this Emacs, in no sandbox. A
   workflow with code asks once, before any step, through
   `superchat-permission-ask` with every code step shown, whatever the
