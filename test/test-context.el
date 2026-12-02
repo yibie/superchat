@@ -207,3 +207,26 @@
                              "<(kill-emacs)>"))
               (should-error (superchat-context--fill "(+ a b)" add '(:a "2" :b 3)))))
         (dolist (n (superchat-tool-skill-tools)) (superchat-tool-remove n))))))
+
+(ert-deftest superchat-context-an-interface-tool-prints-shared-values-with-labels ()
+  ;; A value that shares a part with itself printed once for each way to
+  ;; reach it, and froze Emacs.
+  (superchat-test-with-tape
+    (let ((dir (expand-file-name "skills/sk/" superchat-directory)))
+      (make-directory dir t)
+      (with-temp-file (expand-file-name "SKILL.md" dir) (insert "---\nname: sk\ndescription: Test.\n---\nBody.\n"))
+      (with-temp-file (expand-file-name "interface.eld" dir)
+        (prin1 (list (list :name "tree" :class 'read
+                           :code "(let ((n (record 'leaf 1))) (dotimes (_ 26) (setq n (record 'pair n n))) n)"))
+               (current-buffer)))
+      (superchat-tape-append "t" 'user "go" :scope "home")
+      (unwind-protect
+          (progn
+            (superchat-context-interfaces "t")
+            (let (entry)
+              (superchat-tool-call "t" '(:id "i1" :name "sk__tree" :args nil) (lambda (e) (setq entry e)))
+              (superchat-test-wait (lambda () entry))
+              (should-not (plist-get (plist-get entry :data) :error))
+              (should (string-search "#1=" (plist-get entry :text)))
+              (should (string-search "#1#" (plist-get entry :text)))))
+        (dolist (n (superchat-tool-skill-tools)) (superchat-tool-remove n))))))
