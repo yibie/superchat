@@ -150,7 +150,7 @@ SKILL__NAME; those of other skills go."
              :description (or (plist-get e :doc) code)
              :args (mapcar (lambda (a) (append a (list :required t))) args)
              :function (lambda (values)
-                         (let ((debug-on-error nil) (print-escape-newlines t))
+                         (let ((debug-on-error nil) (print-escape-newlines t) (print-circle t))
                            (prin1-to-string
                             (superchat-tool-plain (eval (superchat-context--fill code args values) t))))))))))))
 
