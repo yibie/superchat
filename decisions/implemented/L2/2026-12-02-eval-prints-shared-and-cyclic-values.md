@@ -40,4 +40,4 @@ printing with `print-circle` needs.
 - A value with shared or cyclic parts prints with `#1=` and `#1#` labels,
   readable by the model, in time proportional to its size.
 - A string that appears twice is still printed twice, without properties.
-- `superchat-tools.el` grows by about ten lines; its cap is 1020.
+- `superchat-tools.el` grows by about ten lines; its cap is 1150.
