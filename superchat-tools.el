@@ -923,24 +923,35 @@ none does), then save it; the notices of the save and its lint."
                  (let ((debug-on-error nil) (debug-on-signal nil) (debug-on-quit nil))
                    (dolist (form (nreverse forms)) (push (eval form t) values)))
                  (concat (with-current-buffer log (buffer-substring-no-properties from (point-max)))
-                         (let ((print-escape-newlines t))
+                         (let ((print-escape-newlines t) (print-circle t))
                            (mapconcat (lambda (v) (prin1-to-string (superchat-tool-plain v)))
                                       (nreverse values) "\n")))))))
 
-(defun superchat-tool-plain (value &optional depth)
-  "VALUE with the text properties of its strings left out, so a buffer's
-text prints as text, not with every property it carries.  Past DEPTH 50
-of nesting VALUE is kept as it is."
+(defun superchat-tool-plain (value &optional depth seen)
+  "VALUE with the text properties of its strings left out, keeping shared
+structure and cycles, so that `print-circle' prints it.  Past DEPTH 50 of
+nesting VALUE is kept as it is.  SEEN maps what was copied to its copy."
   (let ((depth (or depth 0)))
-    (cond ((> depth 50) value)
-          ((stringp value) (substring-no-properties value))
-          ((proper-list-p value)
-           (mapcar (lambda (v) (superchat-tool-plain v (1+ depth))) value))
-          ((consp value) (cons (superchat-tool-plain (car value) (1+ depth))
-                               (superchat-tool-plain (cdr value) (1+ depth))))
-          ((and (vectorp value) (not (recordp value)))
-           (vconcat (mapcar (lambda (v) (superchat-tool-plain v (1+ depth))) value)))
-          (t value))))
+    (cond ((stringp value) (substring-no-properties value))
+          ((not (or (consp value) (and (vectorp value) (not (recordp value))))) value)
+          ((and seen (gethash value seen)))
+          ((> depth 50) value)
+          (t (let ((seen (or seen (make-hash-table :test #'eq))))
+               (if (consp value)
+                   (let* ((head (cons nil nil)) (tail head) (cur value))
+                     (puthash cur head seen)
+                     (while (progn
+                              (setcar tail (superchat-tool-plain (car cur) (1+ depth) seen))
+                              (setq cur (cdr cur))
+                              (when (and (consp cur) (not (gethash cur seen)))
+                                (puthash cur (setq tail (setcdr tail (cons nil nil))) seen))))
+                     (setcdr tail (superchat-tool-plain cur depth seen))
+                     head)
+                 (let ((out (make-vector (length value) nil)))
+                   (puthash value out seen)
+                   (dotimes (i (length value))
+                     (aset out i (superchat-tool-plain (aref value i) (1+ depth) seen)))
+                   out)))))))
 
 (defun superchat-tools--tail (output file spilled)
   "The end of a command's OUTPUT that fits, whole lines, with the notice of
