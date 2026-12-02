@@ -178,6 +178,28 @@
                         :args (:code "(list 43 (propertize \"hi\" 'face 'bold 'big (make-list 9 'x)))")))))
       (should (equal (plist-get entry :text) "(43 \"hi\")")))))
 
+(ert-deftest superchat-tools-eval-prints-shared-and-cyclic-values ()
+  ;; A value that shares a part with itself printed once for each way to
+  ;; reach it, and froze Emacs; it prints with labels, in time of its size.
+  (superchat-test-tools--in-scope
+    (let ((text (lambda (code)
+                  (plist-get (superchat-test-tools--await
+                              "t" (list :id "c1" :name "eval_elisp" :args (list :code code)))
+                             :text))))
+      (let ((shared (funcall text "(let ((n (record 'leaf 1))) (dotimes (_ 26) (setq n (record 'pair n n))) n)")))
+        (should (string-search "#1=" shared))
+        (should (string-search "#1#" shared)))
+      (let ((shared (funcall text "(let ((x (list (propertize \"hi\" 'face 'bold)))) (dotimes (_ 26) (setq x (cons x x))) x)")))
+        (should (string-search "#1=" shared))
+        (should (string-search "\"hi\"" shared))
+        (should-not (string-search "#(" shared)))
+      (should (equal (funcall text "(let ((x (list (propertize \"a\" 'face 'bold)))) (setcdr x x) x)")
+                     "#1=(\"a\" . #1#)"))
+      (should (equal (funcall text "(let ((v (vector (propertize \"a\" 'face 'bold) nil))) (aset v 1 v) v)")
+                     "#1=[\"a\" #1#]"))
+      (should (equal (funcall text "(let ((s (propertize \"hi\" 'face 'bold))) (list s s))")
+                     "(\"hi\" \"hi\")")))))
+
 (ert-deftest superchat-tools-unknown-and-missing-argument ()
   (superchat-test-tools--in-scope
     (should (string-match-p "Unknown tool: frob" (superchat-test-tools--err "frob")))

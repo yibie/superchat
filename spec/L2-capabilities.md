@@ -186,7 +186,8 @@ Three levels: `read-only`, `ask` (the default), `auto`. A tool has a class:
   offered from your next request.`; a name that is a SKILL stands for its
   tools; a name of no deferred tool is an error.
 - `(superchat-tool-plain VALUE)` → VALUE with the text properties of its
-  strings left out, to a nesting of 50, as `eval_elisp` prints it.
+  strings left out, keeping shared structure and cycles, to a nesting of 50,
+  as `eval_elisp` prints it.
 - `(superchat-tool-remove NAME)`, `(superchat-tool-specs &optional NAMES)` →
   the list `superchat-llm-request` takes.
 - `(superchat-tool-call TAPE CALL ON-RESULT &optional CANCELLED OFFERED)` →
@@ -253,7 +254,7 @@ Built-in tools, and no others:
 | `find` | read | `pattern`, `path` opt, `limit` opt | files whose path matches the glob PATTERN, as Searching says |
 | `edit` | write | `path` or `buffer`, `old`, `new` | replace OLD by NEW and save, as Changing says |
 | `write` | write | `path`, `content` | CONTENT becomes the whole text of the file PATH, saved |
-| `eval_elisp` | exec | `code` | read every form in CODE, evaluate in order with `debug-on-error`, `debug-on-signal` and `debug-on-quit` nil, return what was printed to `*Messages*` meanwhile, then the value of each form printed without its strings' text properties, one line each in order, a newline inside a value written `\n`; an error is the call's result, never the debugger, which would hold the run until the person leaves it |
+| `eval_elisp` | exec | `code` | read every form in CODE, evaluate in order with `debug-on-error`, `debug-on-signal` and `debug-on-quit` nil, return what was printed to `*Messages*` meanwhile, then the value of each form printed with `print-circle` non-nil and without its strings' text properties, one line each in order, a newline inside a value written `\n`; an error is the call's result, never the debugger, which would hold the run until the person leaves it |
 | `describe` | read, deferred | `prefix`, `query`, `function` or `buffer`, each opt | what this Emacs can do, from its documentation: for PREFIX its functions, those named with `--` only counted unless PREFIX has `--`, listed when at most 30 or when any word of QUERY matches the name or first doc line, more words first, else counted by the group of the next name part; for FUNCTION its arglist and documentation; for BUFFER its major mode and the commands its local keymap binds; a list of more than 30 shows 30 and says how many more; each function as its name, `*` when a command, its global keys and first doc line |
 | `shell` | exec | `command`, `timeout` opt | run through `shell-file-name` with no input, at most TIMEOUT seconds (default `superchat-shell-seconds`), return the end of the output and the exit status, as Running says; asynchronous |
 
