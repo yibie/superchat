@@ -39,6 +39,10 @@ chat was opened from: a file's directory, a `dired' buffer's, or nil.")
 (defvar-local superchat-chat--block nil "Marker: where the separator and the prompt start.")
 (defvar-local superchat-chat--input nil "Marker: where the input area starts.")
 (defvar-local superchat-chat--waiting nil "Overlay of the waiting line, above the separator.")
+(defvar-local superchat-chat--frame nil
+  "Overlay from the separator to the end, never indented: an overlay's
+`line-prefix' wins over the one `org-indent-mode' puts on the text.")
+(defvar-local superchat-chat--rule nil "Overlay that draws the separator as wide as the window.")
 (defvar-local superchat-chat--timer nil "Timer that keeps the waiting line and the mode line current.")
 (defvar-local superchat-chat--began nil "When the timeline became busy.")
 (defvar-local superchat-chat--queue nil "Texts sent while the timeline was busy, the newest first.")
@@ -186,7 +190,7 @@ heading the person folded or opened stays so, as do those of CHOICES."
     (superchat-chat--fold superchat-chat--turn superchat-chat--block choices)))
 
 (defconst superchat-chat--prompt
-  (superchat-turn-seal (concat (superchat-turn-dim (make-string 40 ?─)) "\n"
+  (superchat-turn-seal (concat (superchat-turn-dim "─") "\n"
                                (superchat-turn-dim "❯ " 'bold)))
   "The separator line and the prompt, between the entries and the input.")
 
@@ -215,6 +219,8 @@ heading the person folded or opened stays so, as do those of CHOICES."
        (insert superchat-chat--prompt)
        (set-marker superchat-chat--input (point))
        (insert input)
+       (move-overlay superchat-chat--frame superchat-chat--block (point-max))
+       (move-overlay superchat-chat--rule superchat-chat--block (1+ superchat-chat--block))
        (superchat-chat--draw choices)))))
 
 (defun superchat-chat--table (choices)
@@ -637,7 +643,15 @@ separator, so the prompt and the input never fold."
         superchat-chat--stream-end (point-min-marker)
         superchat-chat--block (point-min-marker)
         superchat-chat--input (point-min-marker)
-        superchat-chat--waiting (make-overlay (point-min) (point-min)))
+        superchat-chat--waiting (make-overlay (point-min) (point-min))
+        ;; Both start after what is inserted at the separator; the frame
+        ;; grows with what is typed at the end.
+        superchat-chat--frame (make-overlay (point-min) (point-min) nil t t)
+        superchat-chat--rule (make-overlay (point-min) (point-min) nil t))
+  (overlay-put superchat-chat--frame 'line-prefix "")
+  (overlay-put superchat-chat--frame 'wrap-prefix "")
+  (overlay-put superchat-chat--rule 'display '(space :align-to (- right 1)))
+  (overlay-put superchat-chat--rule 'face '(:inherit shadow :strike-through t))
   ;; Each buffer keeps its own converted answers.
   (setq-local superchat-turn-answers (make-hash-table :test #'equal))
   ;; Input that grows past the window's bottom scrolls it a line, so the

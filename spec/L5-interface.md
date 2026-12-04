@@ -36,8 +36,9 @@ derived from `org-mode`.
   the first line that belongs to no heading as deep (a permission line ends
   the body of the call before it, a line of the turn's other entries ends
   every body); a heading no longer there has no fold.
-- Below the entries are a separator line and the prompt `❯ `, both
-  read-only; the input area is everything after the prompt. Typing a
+- Below the entries are a separator line as wide as the window and the
+  prompt `❯ `, both read-only and never indented; the input area is
+  everything after the prompt. Typing a
   self-inserting character with point above the input area moves point to
   the end of the input and inserts it there.
 - `header-line-format` shows `MODEL · LEVEL · SCOPE`: the buffer's model or

@@ -69,7 +69,17 @@ tool `echo', and no chat buffers left behind."
       (should (equal (buffer-name buffer) "*superchat: new*"))
       (should (eq (buffer-local-value 'major-mode buffer) 'superchat-chat-mode))
       (should (equal (superchat-test-chat--text buffer) ""))
-      (should (string-match-p "\\`─+\n❯ \\'" (with-current-buffer buffer (buffer-string)))))))
+      (should (string-match-p "\\`─+\n❯ \\'" (with-current-buffer buffer (buffer-string))))
+      (with-current-buffer buffer
+        ;; Never indented, whatever `org-indent-mode' puts on the text.
+        (goto-char (point-max))
+        (insert "typed")
+        (dolist (at (list superchat-chat--block (1- superchat-chat--input) (1- (point-max))))
+          (should (equal (get-char-property at 'line-prefix) ""))
+          (should (equal (get-char-property at 'wrap-prefix) "")))
+        (should (equal (get-char-property superchat-chat--block 'display)
+                       '(space :align-to (- right 1))))
+        (should-not (get-char-property superchat-chat--input 'display))))))
 
 (ert-deftest superchat-chat-open-reuses-buffer ()
   (superchat-test-chat--with
