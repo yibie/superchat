@@ -98,7 +98,7 @@ points to require. A file requires nothing else, and
 
 ## Hard limits
 
-- Product code: **7,300 lines in total**, counted by `wc -l` over the `.el`
+- Product code: **7,400 lines in total**, counted by `wc -l` over the `.el`
   files at the repository root. Tests are not counted. Each file has its own
   cap in the layer table. `scripts/check.sh` fails when a cap is exceeded.
 - Emacs 30.1 or later. Dependencies: `curl`, the `bridge/` directory of this repository, and what Emacs ships with
@@ -117,7 +117,7 @@ points to require. A file requires nothing else, and
 |---|---|
 | `AGENTS.md` | 530 words |
 | `SPEC.md` | 2690 words |
-| `spec/L1-memory.md` | 1170 words |
+| `spec/L1-memory.md` | 1260 words |
 | `spec/L2-capabilities.md` | 4700 words |
 | `spec/L3-agent.md` | 3540 words |
 | `spec/L4-background.md` | 1500 words |
@@ -187,14 +187,15 @@ There is no "session" object and no "memory" store. A session is the
 | `assistant` | the model's text, may be empty | `(:model STRING :calls LIST)`, each call `(:id STRING :name STRING :args PLIST)`; `:refs-dropped N` when its `Sources:` line named N entries it may not rest on |
 | `tool` | the tool's result as text | `(:call-id STRING :name STRING :error BOOL)` |
 | `anchor` | the summary | `(:name STRING :summary STRING :next STRING)` |
-| `note` | the conclusion | `(:title STRING)` |
+| `note` | the conclusion | `(:title STRING :replaces IDS :retire BOOL)`, `:replaces` and `:retire` optional; `:title` optional when `:retire t` |
 | `timer` | the task | `(:at TIME)`, `(:every SECONDS :from TIME)`, `(:daily "HH:MM")`, the last two with an optional `:until TIME`; `(:cancel t)` cancels `:refs` |
 | `inbox` | a message for the next run of its timeline | `(:source STRING :id STRING :unattended BOOL)` |
 | `event` | one line a person can read | `(:type STRING ...)`; types: `permission`, `cancelled`, `error`, `level`, `retry`, `interrupted`, `question`, `answer`, `sent`, `continued`, `paused`, `redirect`, `look-back`, `verdict`, `load`, `rework`, `workflow` |
 
 `:refs` names the entries an entry rests on: an anchor's summarised
-entries, a note's sources, an answer's tool results. A note among a
-note's sources is corrected by it.
+entries, a note's sources, an answer's tool results. A note's `:refs` are
+evidence only; `:replaces` names same-scope notes it supersedes, and
+`:retire t` retires them without staying active.
 
 The arguments of a call are a plist with keyword keys, `(:path "a.el" :count 5)`,
 everywhere: from `superchat-llm-request`, on the Tape, and into a tool's
