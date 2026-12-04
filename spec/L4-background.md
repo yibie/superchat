@@ -63,8 +63,9 @@ Timers put work in the inbox (`superchat-inbox-put`); dreaming is one.
 - `(superchat-timer-dream SCOPE &optional OFF)` turns dreaming on for
   SCOPE and returns its timer: a `daily` `"03:00"` timer on a new timeline
   of SCOPE, data `:dream t`, whose text asks to review the notes, replace
-  with `note` those that repeat or are wrong, citing them, and to delete
-  and send nothing; one per scope, known by `:dream`, never by its text.
+  or retire with `note` (`replaces`, `retire`) those that repeat, are wrong,
+  or are out of date, and to delete and send nothing; one per scope, known
+  by `:dream`, never by its text.
   With OFF it cancels that timer. When it puts its item, each function of
   `superchat-timer-dream-functions` (a `defvar`) is called with SCOPE; a
   text one returns is sent from its timeline, and one that fails is shown.

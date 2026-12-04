@@ -168,7 +168,7 @@ that repeats lapses after `superchat-timer-days'."
 ;;; Dreaming
 
 (defconst superchat-timer--dream
-  "Review the notes of this project while nobody watches. Read the notes with recall (view notes), and what happened since your last review with recall (views timelines and search). When two notes say the same, or one is wrong or out of date, write one note with the note tool that replaces them: its sources are the ids of the notes it replaces. Delete nothing. Send nothing unless a note contradicts what the person said. When nothing is new since your last review, write nothing."
+  "Review the notes of this project while nobody watches. Read the notes with recall (view notes), and what happened since your last review with recall (views timelines and search). When two notes say the same or one needs correction, replace them with the note tool using replaces (not sources); when a note is out of date or completed progress, retire it with note using replaces and retire=true. Delete nothing. Send nothing unless a note contradicts what the person said. When nothing is new since your last review, write nothing."
   "The task of a dreaming run; its timer is known by `:dream', not this text.")
 
 (defun superchat-timer-dream (scope &optional off)
