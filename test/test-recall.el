@@ -33,15 +33,64 @@
     (should (eq t (plist-get (plist-get e :data) :error)))
     (plist-get e :text)))
 
-(ert-deftest superchat-test-recall-a-note-citing-a-note-replaces-it ()
+(ert-deftest superchat-test-recall-note-replaces-and-retires-separately-from-sources ()
   (superchat-test-recall--with
-    (should (string-match-p "replaced" (plist-get (car (superchat-tool-specs '("note"))) :description)))
+    (should (string-match-p "replaces" (plist-get (car (superchat-tool-specs '("note"))) :description)))
     (superchat-test-recall--ok "note" :title "deploy" :text "Mondays" :sources "1")
-    (let ((old (plist-get (car (superchat-view 'notes :scope "/p/")) :id)))
-      (superchat-test-recall--ok "note" :title "deploy" :text "Fridays"
+    (let* ((old (plist-get (car (superchat-view 'notes :scope "/p/")) :id))
+           (home-note (plist-get (superchat-tape-append "h" 'note "home fact" :scope "home"
+                                                        :data '(:title "h"))
+                                 :id)))
+      ;; Citing a note in sources is evidence only and keeps both active (plus home-note).
+      (superchat-test-recall--ok "note" :title "related" :text "See deploy"
                                  :sources (number-to-string old))
+      (should (= 3 (length (superchat-view 'notes :scope "/p/"))))
+      ;; Cross-scope or non-note replaces is refused.
+      (superchat-test-recall--err "note" :title "x" :text "y"
+                                  :replaces (number-to-string home-note))
+      (superchat-test-recall--err "note" :title "x" :text "y" :replaces "1")
+      ;; Explicit replaces supersedes same-scope note.
+      (superchat-test-recall--ok "note" :title "deploy" :text "Fridays" :sources "1"
+                                 :replaces (number-to-string old))
       (should (equal (mapcar (lambda (e) (plist-get e :text)) (superchat-view 'notes :scope "/p/"))
-                     '("Fridays"))))))
+                     '("Fridays" "See deploy" "home fact")))
+      ;; Retire hides the target without leaving a new active note.
+      (let ((cur (plist-get (car (superchat-view 'notes :scope "/p/")) :id)))
+        (should (string-match-p "Retired as #"
+                                (superchat-test-recall--ok "note" :text "obsolete"
+                                                           :replaces (number-to-string cur)
+                                                           :retire t)))
+        (should (equal (mapcar (lambda (e) (plist-get e :text)) (superchat-view 'notes :scope "/p/"))
+                       '("See deploy" "home fact")))))))
+
+(ert-deftest superchat-test-recall-forwards-filters-tape-and-window ()
+  (superchat-test-recall--with
+    (let* ((u1 (plist-get (superchat-tape-append "other" 'user "past hello" :scope "/p/") :id))
+           (big (plist-get (superchat-tape-append "other" 'tool (make-string 700 ?z) :scope "/p/") :id))
+           (_ (superchat-tape-append "other" 'assistant "past bye" :scope "/p/")))
+      (superchat-tape-append "t" 'note "ferret note" :data '(:title "fn"))
+      ;; kinds + around=0 filter hits and skip neighbours.
+      (let ((only-notes (superchat-test-recall--ok "recall" :view "search" :query "ferret"
+                                                   :kinds "note" :around "0")))
+        (should (string-match-p "ferret note" only-notes))
+        (should-not (string-match-p "the ferret plan" only-notes)))
+      (superchat-test-recall--err "recall" :view "search" :query "ferret" :kinds "bogus")
+      ;; tape reads another timeline's conversation.
+      (let ((other-conv (superchat-test-recall--ok "recall" :view "conversation" :tape "other")))
+        (should (string-match-p "past hello" other-conv))
+        (should (string-match-p "past bye" other-conv)))
+      ;; window reads around an id, and around=0 returns a full tool entry without 400-char cut.
+      (let ((win (superchat-test-recall--ok "recall" :view "window" :id (number-to-string u1) :around "1"))
+            (one (superchat-test-recall--ok "recall" :view "window" :id (number-to-string big) :around "0")))
+        (should (string-match-p "past hello" win))
+        (should (string-search (make-string 700 ?z) one))))
+    ;; search keeps best BM25 hit even when it has the smallest id and output exceeds 6000 chars.
+    (superchat-tape-append "t" 'user (concat "quux quux quux TOP-HIT " (make-string 1000 ?.)))
+    (dotimes (i 8)
+      (superchat-tape-append "t" 'user (format "filler %d with quux once %s" i (make-string 1200 ?.))))
+    (let ((text (superchat-test-recall--ok "recall" :view "search" :query "quux" :around "0")))
+      (should (string-match-p "TOP-HIT" text))
+      (should (string-match-p "lower-ranked entries left out" text)))))
 
 (ert-deftest superchat-test-recall-views ()
   (superchat-test-recall--with
