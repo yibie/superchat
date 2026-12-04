@@ -156,21 +156,37 @@ With NEWEST and LIMIT, the last LIMIT entries."
          (rows (superchat-tape--rows sql (append args (and limit (list limit))))))
     (if newest (nreverse rows) rows)))
 
+(defun superchat-tape--like (term)
+  "SQL LIKE pattern matching TERM literally."
+  (concat "%" (replace-regexp-in-string "[%_\\]" "\\\\\\&" term) "%"))
+
 (cl-defun superchat-tape-search (query &key scope kinds limit)
-  "Entries whose text matches the plain text QUERY, best first."
-  (let* ((filters (superchat-tape--filters scope kinds))
-         (short (< (length query) 3))
-         (conds (cons (if short "text LIKE ? ESCAPE '\\'" "entry_fts MATCH ?") (car filters)))
-         (match (if short
-                    (concat "%" (replace-regexp-in-string "[%_\\]" "\\\\\\&" query) "%")
-                  (concat "\"" (string-replace "\"" "\"\"" query) "\"")))
+  "Entries whose text matches QUERY, best first.
+Whitespace splits QUERY into terms; entries matching more terms rank first.
+Any term shorter than three characters uses LIKE."
+  (let* ((terms (or (split-string query "[ \t\n\r]+" t) (list query)))
+         (filters (superchat-tape--filters scope kinds))
+         (short (cl-some (lambda (s) (< (length s) 3)) terms))
+         (match-sql (if short
+                        (concat "(" (mapconcat (lambda (_) "text LIKE ? ESCAPE '\\'") terms " OR ") ")")
+                      "entry_fts MATCH ?"))
+         (match-args (if short (mapcar #'superchat-tape--like terms)
+                       (list (mapconcat (lambda (s) (concat "\"" (string-replace "\"" "\"\"" s) "\""))
+                                        terms " OR "))))
+         (order (cond ((not short) "rank")
+                      ((cdr terms)
+                       (concat "(" (mapconcat (lambda (_) "(text LIKE ? ESCAPE '\\')") terms " + ")
+                               ") DESC, id DESC"))
+                      (t "id DESC")))
+         (order-args (and short (cdr terms) match-args))
          (sql (format "SELECT %s FROM %s%s ORDER BY %s%s"
                       (if short superchat-tape--columns
                         "entry.id, tape, kind, entry.text, data, refs, scope, at")
                       (if short "entry" "entry_fts JOIN entry ON entry.id = entry_fts.rowid")
-                      (superchat-tape--where conds) (if short "id DESC" "rank")
-                      (if limit " LIMIT ?" ""))))
-    (superchat-tape--rows sql (append (list match) (cdr filters) (and limit (list limit))))))
+                      (superchat-tape--where (cons match-sql (car filters)))
+                      order (if limit " LIMIT ?" ""))))
+    (superchat-tape--rows sql (append match-args (cdr filters) order-args
+                                      (and limit (list limit))))))
 
 (defun superchat-tape-select (sql &optional args)
   "Rows answering the SELECT or WITH statement SQL, read-only.

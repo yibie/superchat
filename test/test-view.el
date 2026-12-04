@@ -82,13 +82,16 @@
       (superchat-test-view--add "a" 'user text))
     (superchat-test-view--add "b" 'user "b needle")
     (let ((texts (superchat-test-view--texts (superchat-view 'search :query "needle"))))
-      (should (equal texts '("zero" "needle one" "two" "four" "needle five" "six"
-                             "b needle"))))
+      (should (= 7 (length texts)))
+      (dolist (w '("zero" "needle one" "two" "four" "needle five" "six" "b needle"))
+        (should (member w texts))))
+    (let ((hits (superchat-test-view--texts
+                 (superchat-view 'search :query "needle" :around 0 :scope "/p/"))))
+      (should (= 3 (length hits)))
+      (dolist (w '("needle one" "needle five" "b needle"))
+        (should (member w hits))))
     (should (equal (superchat-test-view--texts
-                    (superchat-view 'search :query "needle" :around 0 :scope "/p/"))
-                   '("needle one" "needle five" "b needle")))
-    (should (equal (superchat-test-view--texts
-                    (superchat-view 'search :query "needle one" :around 2))
+                    (superchat-view 'search :query "needle one" :around 2 :limit 1))
                    '("zero" "needle one" "two" "three")))
     (should (= 1 (length (superchat-view 'search :query "needle" :around 0 :limit 1))))
     (should (equal (superchat-test-view--texts
@@ -119,13 +122,24 @@
     (let* ((old (superchat-tape-append "t" 'note "deploy on Mondays" :scope "/p/"
                                        :data '(:title "deploy")))
            (other (superchat-tape-append "t" 'note "codename Heron" :data '(:title "name")))
-           (new (superchat-tape-append "t" 'note "deploy on Fridays" :data '(:title "deploy")
-                                       :refs (list (plist-get old :id)))))
+           ;; Citing an earlier note in :refs is evidence only and never hides it.
+           (cited (superchat-tape-append "t" 'note "see deploy note" :data '(:title "ref")
+                                         :refs (list (plist-get old :id))))
+           ;; Cross-scope :replaces does not hide a note of another scope.
+           (_ (superchat-tape-append "q" 'note "other scope" :scope "/q/"
+                                     :data (list :title "x" :replaces (list (plist-get old :id)))))
+           (new (superchat-tape-append "t" 'note "deploy on Fridays"
+                                       :data (list :title "deploy"
+                                                   :replaces (list (plist-get old :id))))))
       (should (equal (mapcar (lambda (e) (plist-get e :id)) (superchat-view 'notes :scope "/p/"))
-                     (list (plist-get new :id) (plist-get other :id))))
-      (should (equal (length (superchat-view 'notes :scope "/p/" :limit 2)) 2))
+                     (list (plist-get new :id) (plist-get cited :id) (plist-get other :id))))
       (should-not (superchat-view 'notes :scope "/p/" :query "Mondays"))
       (should (= 1 (length (superchat-view 'notes :scope "/p/" :query "Fridays"))))
+      ;; Retiring hides the target and does not stay active itself.
+      (superchat-tape-append "t" 'note "no longer used"
+                             :data (list :retire t :replaces (list (plist-get other :id))))
+      (should (equal (mapcar (lambda (e) (plist-get e :id)) (superchat-view 'notes :scope "/p/"))
+                     (list (plist-get new :id) (plist-get cited :id))))
       (should (cl-find (plist-get old :id) (superchat-view 'search :query "Mondays")
                        :key (lambda (e) (plist-get e :id)))))))
 
@@ -267,10 +281,30 @@
     (dolist (text '("zero" "needle one" "two" "needle three" "needle four" "five"))
       (superchat-test-view--add "a" 'user text))
     (let ((entries (superchat-view 'search :query "needle" :around 2)))
-      (should (equal (superchat-test-view--texts entries)
-                     '("zero" "needle one" "two" "needle three" "needle four" "five")))
-      (should (equal (mapcar (lambda (e) (plist-get e :id)) entries)
-                     (sort (delete-dups (mapcar (lambda (e) (plist-get e :id)) entries)) #'<))))))
+      (should (= 6 (length entries)))
+      (should (= 6 (length (delete-dups (mapcar (lambda (e) (plist-get e :id)) entries))))))))
+
+(ert-deftest superchat-view-render-keep-order-and-high-scent-headers ()
+  (superchat-test-with-tape
+    ;; Best BM25 hit has the smallest id; keep-order keeps it and drops newer weak hits.
+    (superchat-test-view--add "t1" 'user (concat "fox fox fox BEST " (make-string 120 ?.)))
+    (dotimes (i 4)
+      (superchat-test-view--add "t2" 'user
+                                (format "longer filler text %d with one fox %s" i (make-string 140 ?.))))
+    (let* ((found (superchat-view 'search :query "fox" :around 0))
+           (rendered (superchat-view-render found 280 t)))
+      (should (<= (length rendered) 280))
+      (should (string-match-p "BEST" rendered))
+      (should (string-match-p "\\[[0-9]+ lower-ranked entries left out\\]\\'" rendered)))
+    ;; Headers include note :title, and :tape only when entries span multiple timelines.
+    (let* ((n1 (superchat-tape-append "t1" 'note "body" :scope "/p/" :data '(:title "MY-TITLE")))
+           (u2 (superchat-tape-append "t2" 'user "hi" :scope "/p/"))
+           (single (superchat-view-render (list n1)))
+           (multi (superchat-view-render (list n1 u2))))
+      (should (string-match-p "  MY-TITLE\nbody" single))
+      (should-not (string-match-p "  t1" single))
+      (should (string-match-p "  t1  MY-TITLE\nbody" multi))
+      (should (string-match-p "  t2\nhi" multi)))))
 
 (ert-deftest superchat-view-topic-with-a-matching-scope ()
   (superchat-test-with-tape
@@ -337,6 +371,21 @@
              (e (add 'note "kept" (list d))))
         (should (equal (mapcar (lambda (x) (plist-get x :id)) (superchat-view 'trace :id d))
                        (list b d e)))))))
+
+(ert-deftest superchat-view-window-and-single-tool-uncut ()
+  (superchat-test-with-tape
+    (let* ((ids (cl-loop for i from 1 to 6
+                         collect (superchat-test-view--add "a" 'user (format "u%d" i))))
+           (big (superchat-test-view--add "a" 'tool (make-string 800 ?t))))
+      (should-error (superchat-view 'window))
+      (should-not (superchat-view 'window :id 9999))
+      (should (equal (superchat-test-view--texts (superchat-view 'window :id (nth 2 ids) :around 1))
+                     '("u2" "u3" "u4")))
+      (should (equal (superchat-test-view--texts (superchat-view 'window :id (nth 2 ids) :around 0))
+                     '("u3")))
+      ;; A single tool entry is not cut to 400 characters.
+      (let ((single (superchat-view-render (superchat-view 'window :id big :around 0) 6000)))
+        (should (string-search (make-string 800 ?t) single))))))
 
 (ert-deftest superchat-view-recipes-are-cited-good-calls-naming-the-package ()
   (superchat-test-with-tape

@@ -143,6 +143,18 @@
                    '("see \"a-b\" (c) now")))
     (should-not (superchat-tape-search "NOT OR AND*"))))
 
+(ert-deftest superchat-tape-search-multi-word-and-short-terms ()
+  (superchat-test-with-tape
+    (superchat-tape-append "t" 'user "only alpha here" :scope "home")
+    (superchat-tape-append "t" 'user "alpha then much later beta" :scope "home")
+    (superchat-tape-append "t" 'user "只提了日记" :scope "home")
+    (superchat-tape-append "t" 'user "diary 还有 日记" :scope "home")
+    (let ((fts (superchat-test-tape--texts (superchat-tape-search "alpha beta"))))
+      (should (equal (car fts) "alpha then much later beta"))
+      (should (member "only alpha here" fts)))
+    (let ((mixed (superchat-test-tape--texts (superchat-tape-search "diary 日记"))))
+      (should (equal mixed '("diary 还有 日记" "只提了日记"))))))
+
 (ert-deftest superchat-tape-database-refuses-update-and-delete ()
   (superchat-test-with-tape
     (superchat-tape-append "t" 'user "keep" :scope "home")

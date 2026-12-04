@@ -42,49 +42,66 @@ were cut; TEXT itself when it fits."
     (let ((keep (max 0 (- max (length (format "... [%d characters cut]" (length text)))))))
       (format "%s... [%d characters cut]" (substring text 0 keep) (- (length text) keep)))))
 
-(defun superchat-view--cut (entry)
-  "The text of ENTRY, a tool result cut to 400 characters."
+(defun superchat-view--cut (entry &optional single)
+  "The text of ENTRY; cut a tool result to 400 characters unless SINGLE."
   (let ((text (plist-get entry :text)))
-    (if (eq (plist-get entry :kind) 'tool) (superchat-view-clip text 400) text)))
+    (if (and (not single) (eq (plist-get entry :kind) 'tool))
+        (superchat-view-clip text 400)
+      text)))
 
-(defun superchat-view--omitted (n)
+(defun superchat-view--header (entry multi)
+  "Header line of ENTRY; adds `:tape' when MULTI and `:title' on notes."
+  (let ((title (and (eq (plist-get entry :kind) 'note)
+                    (plist-get (plist-get entry :data) :title))))
+    (concat (format "#%d %s %s" (plist-get entry :id) (plist-get entry :kind)
+                    (format-time-string "%F %R" (plist-get entry :at)))
+            (and multi (format "  %s" (plist-get entry :tape)))
+            (and (stringp title) (not (string-empty-p title)) (format "  %s" title)))))
+
+(defun superchat-view--omitted (n &optional keep-order)
   "The line that says N entries were dropped, or nothing."
-  (if (> n 0) (format "[%d earlier entries left out]\n\n" n) ""))
+  (if (> n 0)
+      (if keep-order (format "\n\n[%d lower-ranked entries left out]" n)
+        (format "[%d earlier entries left out]\n\n" n))
+    ""))
 
 (defun superchat-view--block (block)
   "BLOCK, (ID HEADER . TEXT), as text: no newline after a header with no text."
   (if (string-empty-p (cddr block)) (cadr block) (concat (cadr block) "\n" (cddr block))))
 
-(defun superchat-view-render (entries &optional max-chars)
+(defun superchat-view-render (entries &optional max-chars keep-order)
   "ENTRIES as text, in the order given.  Over MAX-CHARS the entries with
-the smallest ids are dropped and counted; a single block still over it has
-its text cut, with a mark saying so, or left out when not even the mark
-fits.  The header line of a block is never cut: it is what the text is
-cited by."
-  (let* ((blocks (mapcar (lambda (e)
+the smallest ids are dropped (or from the end when KEEP-ORDER is non-nil)
+and counted; a single block still over it has its text cut, with a mark
+saying so, or left out when not even the mark fits.  The header line of a
+block is never cut: it is what the text is cited by."
+  (let* ((multi (> (length (delete-dups (mapcar (lambda (e) (plist-get e :tape)) entries))) 1))
+         (single (null (cdr entries)))
+         (blocks (mapcar (lambda (e)
                            (cons (plist-get e :id)
-                                 (cons (format "#%d %s %s" (plist-get e :id) (plist-get e :kind)
-                                               (format-time-string "%F %R" (plist-get e :at)))
-                                       (superchat-view--cut e))))
+                                 (cons (superchat-view--header e multi)
+                                       (superchat-view--cut e single))))
                          entries))
-         (oldest (sort (mapcar #'car blocks) #'<))
+         (drop-order (if keep-order (reverse (mapcar #'car blocks))
+                       (sort (mapcar #'car blocks) #'<)))
          (total (- (cl-loop for b in blocks sum (+ 2 (length (superchat-view--block b)))) 2))
          (dropped 0)
-         (over (lambda () (and max-chars (> (+ total (length (superchat-view--omitted dropped)))
+         (over (lambda () (and max-chars (> (+ total (length (superchat-view--omitted dropped keep-order)))
                                             max-chars)))))
     (while (and (cdr blocks) (funcall over))
-      (let ((block (assq (pop oldest) blocks)))
+      (let ((block (assq (pop drop-order) blocks)))
         (cl-decf total (+ 2 (length (superchat-view--block block))))
         (setq blocks (delq block blocks))
         (cl-incf dropped)))
     (when (funcall over)
       (let* ((block (car blocks))
-             (room (- max-chars (length (superchat-view--omitted dropped))
+             (room (- max-chars (length (superchat-view--omitted dropped keep-order))
                       (length (cadr block)) 1))
              (text (superchat-view-clip (cddr block) (max 0 room))))
         (setcdr (cdr block) (if (> (length text) room) "" text))))
-    (concat (superchat-view--omitted dropped)
-            (mapconcat #'superchat-view--block blocks "\n\n"))))
+    (let ((body (mapconcat #'superchat-view--block blocks "\n\n"))
+          (note (superchat-view--omitted dropped keep-order)))
+      (if keep-order (concat body note) (concat note body)))))
 
 (defun superchat-view--in-order (entries)
   "ENTRIES without duplicates, in id order."
@@ -120,39 +137,54 @@ cited by."
                                     :after (1- id) :before next))))
 
 (defun superchat-view--search (args)
-  "Hits of :query with :around neighbours each side, in id order."
+  "Hits of :query with :around neighbours each side, best hit first."
   (let ((around (or (plist-get args :around) 1))
-        (query (plist-get args :query)))
+        (query (plist-get args :query))
+        (seen (make-hash-table :test 'eql))
+        out)
     (when (or (null query) (string-empty-p query))
       (error "The view search needs a :query"))
-    (superchat-view--in-order
-     (cl-loop
-      for hit in (superchat-tape-search query :scope (plist-get args :scope)
+    (dolist (hit (superchat-tape-search query :scope (plist-get args :scope)
                                         :kinds (plist-get args :kinds)
-                                        :limit (or (plist-get args :limit) 8))
-      for id = (plist-get hit :id)
-      for tape = (plist-get hit :tape)
-      collect hit
-      when (> around 0)
-      append (superchat-tape-entries :tape tape :before id :limit around :newest t)
-      and append (superchat-tape-entries :tape tape :after id :limit around)))))
+                                        :limit (or (plist-get args :limit) 8)))
+      (let* ((id (plist-get hit :id))
+             (tape (plist-get hit :tape))
+             (group (if (> around 0)
+                        (append (superchat-tape-entries :tape tape :before id :limit around :newest t)
+                                (list hit)
+                                (superchat-tape-entries :tape tape :after id :limit around))
+                      (list hit))))
+        (dolist (e group)
+          (unless (gethash (plist-get e :id) seen)
+            (puthash (plist-get e :id) t seen)
+            (push e out)))))
+    (nreverse out)))
 
 (defun superchat-view--notes (args)
-  "Notes, newest first; with :scope, that scope and \"home\".  A note that a
-later note cites is corrected by it and left out."
+  "Notes, newest first; with :scope, that scope and \"home\".  A note with
+`:retire t', or named in `:replaces' of a later same-scope note, is left out."
   (let* ((scope (plist-get args :scope))
          (query (plist-get args :query))
          (limit (or (plist-get args :limit) 20))
-         (replaced (mapcar #'car (superchat-tape-select
-                                  (concat "SELECT DISTINCT r.value FROM entry n, json_each(n.refs) r"
-                                          " WHERE n.kind = 'note'"))))
+         (replaced (superchat-tape-select
+                    (concat "SELECT n.scope, r.value, n.id FROM entry n,"
+                            " json_each(n.data, '$.replaces') r"
+                            " WHERE n.kind = 'note'")))
          (found (cl-loop
                  for s in (if scope (delete-dups (list scope "home")) '(nil))
                  append (if query
                             (superchat-tape-search query :scope s :kinds '(note))
                           (superchat-tape-entries :scope s :kinds '(note) :newest t)))))
-    (take limit (seq-remove (lambda (e) (memql (plist-get e :id) replaced))
-                            (nreverse (superchat-view--in-order found))))))
+    (take limit
+          (seq-remove
+           (lambda (e)
+             (let ((id (plist-get e :id)) (sc (plist-get e :scope)))
+               (or (plist-get (plist-get e :data) :retire)
+                   (cl-some (lambda (row)
+                              (and (equal (nth 0 row) sc) (eql (nth 1 row) id)
+                                   (> (nth 2 row) id)))
+                            replaced))))
+           (nreverse (superchat-view--in-order found))))))
 
 (defun superchat-view--timelines (args)
   "Per timeline, newest first: its latest anchor, else its first user entry."
@@ -184,6 +216,18 @@ later note cites is corrected by it and left out."
      (delq nil (mapcar #'superchat-tape-get
                        (append (plist-get trace :sources) (list (plist-get args :id))
                                (plist-get trace :derived)))))))
+
+(defun superchat-view--window (args)
+  "Entry :id with up to :around (default 3) neighbours each side in its timeline."
+  (let ((id (or (plist-get args :id) (error "The view window needs :id")))
+        (around (or (plist-get args :around) 3)))
+    (when-let* ((entry (superchat-tape-get id)))
+      (let ((tape (plist-get entry :tape)))
+        (if (> around 0)
+            (append (superchat-tape-entries :tape tape :before id :limit around :newest t)
+                    (list entry)
+                    (superchat-tape-entries :tape tape :after id :limit around))
+          (list entry))))))
 
 (defun superchat-view--call-code (tool)
   "The code of the `eval_elisp' call that `tool' entry TOOL answers, or nil."
@@ -233,6 +277,9 @@ first, each code once, its code added to its data as :code."
 (superchat-view-define
  'trace #'superchat-view--trace
  ":id. Entry ID, the entries it rests on and the later ones resting on it.")
+(superchat-view-define
+ 'window #'superchat-view--window
+ ":id, :around (3). Entry ID with AROUND neighbours each side in its timeline.")
 (superchat-view-define
  'recipes #'superchat-view--recipes
  ":name, :scope optional, :limit (400 answers). Cited eval_elisp results whose code names NAME.")
