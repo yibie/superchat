@@ -27,8 +27,11 @@ a model through `superchat-run`. It uses L1 and L2. A package that requires
      `defvar`, 20) skills, one line instead: how many, where, and to find
      one with `find` and `grep` over their `description:` lines. A skill
      with an interface adds `; N tools: load_tools NAME`;
-  5. the `notes` view of the scope, newest first, rendered, at most 2000
-     characters;
+  5. the `notes` view of the scope, newest first, as a one-line catalog
+     (`- #ID YYYY-MM-DD TITLE`, falling back to the first line of `:text` cut
+     to 80 characters when `:title` is empty), at most 2000 characters,
+     dropping the oldest lines with `[N earlier notes left out; search with
+     recall]` and telling the model to read a note with `recall`;
   6. the origin of the latest `user` entry, when it has one;
   7. EXTRA, a string, when given.
 - A timeline with no entry has no scope: its prompt has no working

@@ -176,11 +176,35 @@ never the body; a project's skill hides the user's of the same name."
                                ""))))
                  files "\n"))))))
 
+(defun superchat-context--note-line (note)
+  "One catalog line for NOTE: `- #ID YYYY-MM-DD TITLE', or its first line."
+  (let* ((title (replace-regexp-in-string
+                 "[\n\r]+" " " (string-trim (or (plist-get (plist-get note :data) :title) ""))))
+         (label (if (string-empty-p title)
+                    (superchat-view-clip (car (split-string (or (plist-get note :text) "") "\n")) 80)
+                  title)))
+    (format "- #%d %s %s" (plist-get note :id)
+            (format-time-string "%F" (plist-get note :at)) label)))
+
 (defun superchat-context--notes (scope)
-  "The notes of SCOPE, newest first; the render's cut drops the oldest."
+  "One-line catalog of the notes of SCOPE, newest first, at most 2000 characters."
   (when-let* ((notes (superchat-view 'notes :scope scope)))
-    (concat "Notes kept from earlier conversations:\n"
-            (superchat-view-render notes 2000))))
+    (let ((head "Notes kept from earlier conversations (read one with recall, view trace or notes):\n")
+          (kept nil) (used 0) (left 0))
+      (dolist (n notes)
+        (let* ((line (superchat-context--note-line n))
+               (need (+ (if kept 1 0) (length line))))
+          (if (and (zerop left) (or (null kept) (<= (+ used need) 2000)))
+              (progn (push line kept) (cl-incf used need))
+            (cl-incf left))))
+      (when (> left 0)
+        (let ((tail (format "[%d earlier notes left out; search with recall]" left)))
+          (while (and (cdr kept) (> (+ used 1 (length tail)) 2000))
+            (cl-decf used (1+ (length (pop kept))))
+            (cl-incf left)
+            (setq tail (format "[%d earlier notes left out; search with recall]" left)))
+          (push tail kept)))
+      (concat head (string-join (nreverse kept) "\n")))))
 
 (defun superchat-context--origin (tape)
   "Where the latest user entry of TAPE came from, when it says."

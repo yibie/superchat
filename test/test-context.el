@@ -63,15 +63,16 @@
             "---\nname: pdf\ndescription: Make PDFs\n---\nSKILL-BODY\n")
            (superchat-tape-append "t" 'user "hi" :scope dir
                                   :data '(:origin (:buffer "a.el" :line 3)))
-           (superchat-tape-append "t" 'note "NOTE-TEXT" :data '(:title "n"))
+           (superchat-tape-append "t" 'note "NOTE-BODY" :data '(:title "NOTE-TITLE"))
            (let ((parts (mapcar #'superchat-test-context--at
                                 (list (format "The working directory is %s:" dir)
-                                      "RULES-TEXT" "Make PDFs" "NOTE-TEXT"
+                                      "RULES-TEXT" "Make PDFs" "NOTE-TITLE"
                                       "a.el" "EXTRA-PART"))))
              (should (cl-every #'identity parts))
              (should (equal parts (sort (copy-sequence parts) #'<))))
            (should (string-match-p "SKILL.md" (superchat-context-system "t")))
-           (should-not (string-match-p "SKILL-BODY" (superchat-context-system "t"))))
+           (should-not (string-match-p "SKILL-BODY" (superchat-context-system "t")))
+           (should-not (string-match-p "NOTE-BODY" (superchat-context-system "t"))))
        (delete-directory dir t)))))
 
 (ert-deftest superchat-context-home-rules-file ()
@@ -102,17 +103,42 @@
 (ert-deftest superchat-context-notes-limit-and-scope ()
   (superchat-test-with-tape
    (superchat-tape-append "t" 'user "hi" :scope "/p/")
-   (superchat-tape-append "o" 'note "OTHER-SCOPE" :scope "/q/")
-   (superchat-tape-append "t" 'note (concat "OLD-NOTE" (make-string 1500 ?x)))
-   (superchat-tape-append "t" 'note (concat "NEW-NOTE" (make-string 1500 ?y)))
+   (superchat-tape-append "o" 'note "OTHER-BODY" :scope "/q/" :data '(:title "OTHER-SCOPE"))
+   (dotimes (i 12)
+     (superchat-tape-append "t" 'note (concat "BODY-" (make-string 1000 ?x))
+                            :data (list :title (format "PROJ-NOTE-%d" i))))
+   (dotimes (i 3)
+     (superchat-tape-append "h" 'note (concat "HOME-BODY-" (make-string 1000 ?y)) :scope "home"
+                            :data (list :title (format "HOME-NOTE-%d" i))))
    (let* ((system (superchat-context-system "t"))
-          (notes (substring system (string-match "Notes kept" system))))
-     (should (<= (length notes) (+ 2000 (length "Notes kept from earlier conversations:\n"))))
-     (should (string-match-p "NEW-NOTE" notes))
-     (should-not (string-match-p "OLD-NOTE" notes))
+          (notes (substring system (string-match "Notes kept" system)))
+          (body (substring notes (1+ (string-search "\n" notes)))))
+     (should (<= (length body) 2000))
+     (should (string-match-p "PROJ-NOTE-0" notes))
+     (should (string-match-p "PROJ-NOTE-11" notes))
+     (should (string-match-p "HOME-NOTE-2" notes))
+     (should-not (string-match-p "BODY-xxx\\|HOME-BODY-yyy" system))
      (should-not (string-match-p "OTHER-SCOPE" system)))
-   (superchat-tape-append "h" 'note "HOME-NOTE" :scope "home")
-   (should (string-match-p "HOME-NOTE" (superchat-context-system "t")))))
+   ;; Untitled note falls back to its first line, cut to 80 characters.
+   (superchat-tape-append "h" 'note (concat "UNTITLED-" (make-string 120 ?z) "\nSECOND-LINE")
+                          :scope "home")
+   (let ((system (superchat-context-system "t")))
+     (should (string-match-p "UNTITLED-zzz" system))
+     (should-not (string-match-p "SECOND-LINE" system))
+     (should (string-match-p "characters cut\\]" system))))
+  ;; Titles exceeding 2000 characters keep the newest and count the rest.
+  (superchat-test-with-tape
+   (superchat-tape-append "t" 'user "hi" :scope "/p/")
+   (dotimes (i 20)
+     (superchat-tape-append "t" 'note "body"
+                            :data (list :title (format "TITLE-%02d-%s" i (make-string 120 ?a)))))
+   (let* ((system (superchat-context-system "t"))
+          (notes (substring system (string-match "Notes kept" system)))
+          (body (substring notes (1+ (string-search "\n" notes)))))
+     (should (<= (length body) 2000))
+     (should (string-match-p "TITLE-19-" body))
+     (should-not (string-match-p "TITLE-00-" body))
+     (should (string-match-p "\\[[0-9]+ earlier notes left out; search with recall\\]" body)))))
 
 (ert-deftest superchat-context-origin-is-the-latest-user-entry ()
   (superchat-test-with-tape
