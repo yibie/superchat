@@ -205,7 +205,7 @@ or as a float where a whole number is meant; a tool takes it as the number.
 ## superchat.el
 
 Package header, `defgroup superchat`, the user options and the constant
-`superchat-version` (`"2.0.0"`). Nothing else.
+`superchat-version` (`"2.1.0"`). Nothing else.
 
 ## User options
 
