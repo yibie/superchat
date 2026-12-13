@@ -70,3 +70,23 @@
             (setq-local superchat-lint-project-command "true")
             (should-not (superchat-lint-check (expand-file-name "f.txt" sub)))))
       (delete-directory root t))))
+
+(ert-deftest superchat-lint-check-async-does-not-block-and-stops ()
+  (let ((superchat-lint-functions
+         (list (superchat-lint-command "" "sleep 0.1; echo bad; exit 2")
+               (lambda (_) (buffer-string))))
+        got)
+    (superchat-test-lint--in #'text-mode "from-buf\n"
+      (should (functionp (superchat-lint-check "a.txt" (lambda (lines) (setq got lines)))))
+      (should-not got)
+      (superchat-test-wait (lambda () got))
+      (should (equal got '("Lint: sleep 0.1; echo bad; exit 2 exited 2:"
+                           "Lint: bad"
+                           "Lint: from-buf")))))
+  (let ((superchat-lint-functions (list (superchat-lint-command "" "sleep 5")))
+        got)
+    (superchat-test-lint--in #'text-mode "ok\n"
+      (let ((stop (superchat-lint-check "a.txt" (lambda (lines) (setq got lines)))))
+        (should (functionp stop))
+        (funcall stop)
+        (should-not got)))))

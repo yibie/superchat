@@ -51,31 +51,72 @@ private-use one, or the replacement character."
               found))
       (and found (string-join (nreverse found) "\n")))))
 
-(defun superchat-lint-check (file)
+(defvar superchat-lint--async (make-hash-table :test #'eq :weakness 'key)
+  "Check functions made by `superchat-lint-command', which accept ON-DONE.")
+
+(defun superchat-lint--lines (text)
+  "Prefix each non-empty line of TEXT with \"Lint: \"."
+  (when (and (stringp text) (not (string-empty-p (string-trim text))))
+    (mapcar (lambda (l) (concat "Lint: " l)) (split-string (string-trim text) "\n" t))))
+
+(defun superchat-lint--error (check err)
+  "Format ERR signalled by CHECK as a Lint line."
+  (format "the check %s failed: %s"
+          (if (symbolp check) check "(a function)") (error-message-string err)))
+
+(defun superchat-lint-check (file &optional on-done)
   "What the checks find in the current buffer, just saved to FILE: a list of
 lines, each starting with \"Lint: \"; nil when nothing is wrong.  A check that
-signals is reported, not raised."
-  (let (found)
-    (dolist (check (append (list (lambda (_) (superchat-lint--parens))
-                                 (lambda (_) (superchat-lint--characters))
-                                 #'superchat-lint--project)
-                           superchat-lint-functions))
-      (let ((text (condition-case err (funcall check file)
-                    (error (format "the check %s failed: %s"
-                                   (if (symbolp check) check "(a function)")
-                                   (error-message-string err))))))
-        (when (and (stringp text) (not (string-empty-p (string-trim text))))
-          (dolist (line (split-string (string-trim text) "\n" t))
-            (push (concat "Lint: " line) found)))))
-    (nreverse found)))
+signals is reported, not raised.  With ON-DONE, command checks run
+asynchronously and ON-DONE is called once with the lines; return a stop
+function, or nil when all checks finished synchronously."
+  (let* ((buf (current-buffer)) (buf-dir default-directory)
+         (proj superchat-lint-project-command)
+         (proj-dir (and proj (or (locate-dominating-file file ".dir-locals.el") buf-dir)))
+         (checks (append (list (lambda (_) (superchat-lint--parens))
+                               (lambda (_) (superchat-lint--characters)))
+                         (and proj (list (cons proj-dir (superchat-lint-command "" proj))))
+                         (mapcar (lambda (fn)
+                                   (if (gethash fn superchat-lint--async) (cons buf-dir fn) fn))
+                                 superchat-lint-functions)))
+         found stopped stop)
+    (cl-labels
+        ((add (text) (dolist (l (superchat-lint--lines text)) (push l found)))
+         (step (rest)
+           (cond
+            (stopped nil)
+            ((null rest) (let ((res (nreverse found)))
+                           (if on-done (progn (funcall on-done res) nil) res)))
+            ((and on-done (consp (car rest)))
+             (let* ((item (car rest)) (default-directory (car item)) (fn (cdr item))
+                    (next (cdr rest)) done)
+               (condition-case err
+                   (setq stop (funcall fn file
+                                       (lambda (text)
+                                         (unless (or stopped done)
+                                           (setq done t) (add text) (step next)))))
+                 (error (add (superchat-lint--error fn err)) (step next)))))
+            (t (let* ((item (car rest)) (fn (if (consp item) (cdr item) item)))
+                 (add (condition-case err
+                          (if (consp item)
+                              (let ((default-directory (car item))) (funcall fn file))
+                            (if (buffer-live-p buf)
+                                (with-current-buffer buf (funcall fn file))
+                              (funcall fn file)))
+                        (error (superchat-lint--error fn err))))
+                 (step (cdr rest)))))))
+      (let ((res (step checks)))
+        (if on-done (when stop (lambda () (setq stopped t) (when stop (funcall stop)))) res)))))
 
-(defun superchat-lint--project (file)
-  "Run the current buffer's `superchat-lint-project-command' on FILE, in the
-directory of the `.dir-locals.el' that set it."
-  (when superchat-lint-project-command
-    (let ((default-directory (or (locate-dominating-file file ".dir-locals.el")
-                                 default-directory)))
-      (funcall (superchat-lint-command "" superchat-lint-project-command) file))))
+(defun superchat-lint--result (line proc out timed-out)
+  "Result string for lint command LINE from PROC and buffer OUT, or nil."
+  (cond
+   (timed-out (format "%s: stopped after %d seconds" line superchat-lint-seconds))
+   ((/= (process-exit-status proc) 0)
+    (with-current-buffer out
+      (let ((lines (split-string (string-trim (buffer-string)) "\n" t)))
+        (format "%s exited %d:\n%s" line (process-exit-status proc)
+                (string-join (last lines 10) "\n")))))))
 
 (defun superchat-lint-command (pattern command)
   "A check for `superchat-lint-functions': for a saved file whose name
@@ -83,29 +124,44 @@ matches the regexp PATTERN, run the shell COMMAND in `default-directory',
 \"%s\" in it replaced by the file's name, quoted.  When it exits with a
 status other than 0, the check says so with the last 10 lines of its output;
 it is stopped after `superchat-lint-seconds'."
-  (lambda (file)
-    (when (string-match-p pattern file)
-      (let* ((line (string-replace "%s" (shell-quote-argument file) command))
-             (out (generate-new-buffer " *superchat-lint*"))
-             (proc (make-process :name "superchat-lint" :buffer out :noquery t
-                                 :command (list shell-file-name shell-command-switch line)
-                                 :connection-type 'pipe :sentinel #'ignore))
-             (deadline (+ (float-time) superchat-lint-seconds)))
-        (unwind-protect
-            (progn
-              (while (and (process-live-p proc) (< (float-time) deadline))
-                (accept-process-output proc 0.1))
-              (cond
-               ((process-live-p proc)
-                (delete-process proc)
-                (format "%s: stopped after %d seconds" line superchat-lint-seconds))
-               ((/= (process-exit-status proc) 0)
-                (with-current-buffer out
-                  (let ((lines (split-string (string-trim (buffer-string)) "\n" t)))
-                    (format "%s exited %d:\n%s" line (process-exit-status proc)
-                            (string-join (last lines 10) "\n")))))))
-          (when (process-live-p proc) (delete-process proc))
-          (kill-buffer out))))))
+  (let ((fn
+         (lambda (file &optional on-done)
+           (if (not (string-match-p pattern file))
+               (progn (when on-done (funcall on-done nil)) nil)
+             (let* ((line (string-replace "%s" (shell-quote-argument file) command))
+                    (out (generate-new-buffer " *superchat-lint*"))
+                    (cmd (list shell-file-name shell-command-switch line))
+                    ended timer proc)
+               (cl-flet ((end (why)
+                           (unless ended
+                             (setq ended t)
+                             (when timer (cancel-timer timer))
+                             (when (process-live-p proc) (delete-process proc))
+                             (let ((res (unless (eq why 'stop)
+                                          (superchat-lint--result line proc out (eq why 'timeout)))))
+                               (when (buffer-live-p out) (kill-buffer out))
+                               (if on-done (unless (eq why 'stop) (funcall on-done res)) res)))))
+                 (condition-case err
+                     (setq proc (make-process
+                                 :name "superchat-lint" :buffer out :noquery t
+                                 :command cmd :connection-type 'pipe
+                                 :sentinel (if on-done
+                                               (lambda (p _) (unless (process-live-p p) (end nil)))
+                                             #'ignore)))
+                   (error (kill-buffer out) (signal (car err) (cdr err))))
+                 (if on-done
+                     (progn
+                       (setq timer (run-at-time superchat-lint-seconds nil (lambda () (end 'timeout))))
+                       (lambda () (end 'stop)))
+                   (unwind-protect
+                       (let ((deadline (+ (float-time) superchat-lint-seconds)))
+                         (while (and (process-live-p proc) (< (float-time) deadline))
+                           (accept-process-output proc 0.1))
+                         (end (if (process-live-p proc) 'timeout nil)))
+                     (when (process-live-p proc) (delete-process proc))
+                     (when (buffer-live-p out) (kill-buffer out))))))))))
+    (puthash fn t superchat-lint--async)
+    fn))
 
 (provide 'superchat-lint)
 ;;; superchat-lint.el ends here

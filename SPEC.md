@@ -49,9 +49,9 @@ Each module belongs to one layer. `scripts/check.sh` reads this table.
 | L1 | `superchat-view.el` | 500 | the view registry and the built-in views |
 | L2 | `superchat-llm.el` | 450 | the only file that knows the bridge |
 | L2 | `superchat-permission.el` | 250 | levels, the decision for one tool call, asking |
-| L2 | `superchat-tools.el` | 1150 | the tool registry, running a tool, the built-in tools |
+| L2 | `superchat-tools.el` | 1180 | the tool registry, running a tool, the built-in tools |
 | L2 | `superchat-recall.el` | 200 | the three tools the model uses on the Tape |
-| L2 | `superchat-lint.el` | 150 | the checks of a file `edit` or `write` just saved |
+| L2 | `superchat-lint.el` | 180 | the checks of a file `edit` or `write` just saved |
 | L3 | `superchat-context.el` | 250 | the system prompt: rules files, skills catalog, notes, origin |
 | L3 | `superchat-agent.el` | 800 | `superchat-run`: the loop, the round limit, cancel, handoff |
 | L3 | `superchat-request.el` | 250 | the messages of a request: groups, budget, what is left out |
@@ -98,7 +98,7 @@ points to require. A file requires nothing else, and
 
 ## Hard limits
 
-- Product code: **7,400 lines in total**, counted by `wc -l` over the `.el`
+- Product code: **7,550 lines in total**, counted by `wc -l` over the `.el`
   files at the repository root. Tests are not counted. Each file has its own
   cap in the layer table. `scripts/check.sh` fails when a cap is exceeded.
 - Emacs 30.1 or later. Dependencies: `curl`, the `bridge/` directory of this repository, and what Emacs ships with
@@ -118,7 +118,7 @@ points to require. A file requires nothing else, and
 | `AGENTS.md` | 530 words |
 | `SPEC.md` | 2690 words |
 | `spec/L1-memory.md` | 1260 words |
-| `spec/L2-capabilities.md` | 4700 words |
+| `spec/L2-capabilities.md` | 4750 words |
 | `spec/L3-agent.md` | 3540 words |
 | `spec/L4-background.md` | 1500 words |
 | `spec/L5-interface.md` | 5120 words |

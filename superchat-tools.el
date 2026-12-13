@@ -624,35 +624,58 @@ not called.  The buffer is killed always."
       (setq pos (match-end 0)))
     (concat "\\`" (apply #'concat (nreverse parts)) (regexp-quote (substring glob pos)) "\\'")))
 
-(defun superchat-tools--files (dir glob deadline &optional listing)
-  "The files under DIR that GLOB matches (all for nil), relative to DIR, sorted.
-They are the project's files when DIR is in the project, as `project-files'
-gives them, so that .gitignore counts; else every file under DIR, listed
-until DEADLINE.  Nothing under .git.  With LISTING (`find'), directories too
-where the listing has them, with a slash; without it (`grep'), no symbolic
-link, which grep would follow out of DIR."
+(defun superchat-tools--files (dir glob deadline finish &optional listing)
+  "List files under DIR matching GLOB asynchronously, stopping at DEADLINE.
+Calls FINISH once with (FILES LATE), FILES sorted and relative to DIR.
+Uses `git ls-files' when DIR is in a Git project (so .gitignore counts),
+else `find' (pruning .git).  Without LISTING (`grep'), directories and
+symlinks are left out.  Returns a function that stops the process."
   (let* ((dir (file-name-as-directory dir))
-         (project (and (file-in-directory-p dir default-directory)
-                       (project-current nil default-directory)))
+         (git (and (file-in-directory-p dir default-directory)
+                   (when-let* ((project (project-current nil default-directory)))
+                     (and (eq (car-safe project) 'vc) (eq (cadr project) 'Git)))))
+         (command (cond (git '("git" "ls-files" "-z" "--cached" "--others" "--exclude-standard"))
+                        (listing '("find" "." "-name" ".git" "-prune" "-o" "-print0"))
+                        (t '("find" "." "-name" ".git" "-prune" "-o" "!" "-type" "d" "!" "-type" "l" "-print0"))))
          (regexp (and glob (superchat-tools--glob glob)))
-         (files (if project
-                    (seq-filter (lambda (f) (string-prefix-p dir f)) (project-files project))
-                  (directory-files-recursively
-                   dir "" listing
-                   (lambda (d) (and (< (float-time) deadline) (file-accessible-directory-p d)
-                                    (not (equal (file-name-nondirectory d) ".git"))))))))
-    (sort (delq nil (mapcar
-                     (lambda (file)
-                       (let ((name (file-relative-name file dir)))
-                         (when (and (not (member ".git" (split-string name "/")))
-                                    (or listing (not (file-symlink-p file)))
-                                    (or (not regexp)
-                                        (string-match-p regexp (if (string-search "/" glob)
-                                                                   name
-                                                                 (file-name-nondirectory name)))))
-                           (if (and listing (file-directory-p file)) (concat name "/") name))))
-                     files))
-          #'string<)))
+         (by-path (and glob (string-search "/" glob)))
+         (carry "") (matches nil) (ended nil) timer process errproc)
+    (cl-labels
+        ((keep (raw)
+           (let ((name (if (string-prefix-p "./" raw) (substring raw 2) raw)))
+             (when (and (not (string-empty-p name)) (not (equal name "."))
+                        (or (not regexp)
+                            (string-match-p regexp (if by-path name (file-name-nondirectory name))))
+                        (or listing (not git) (not (file-symlink-p (expand-file-name name dir)))))
+               (push name matches))))
+         (end (why)
+           (unless ended
+             (setq ended t)
+             (when timer (cancel-timer timer))
+             (when (process-live-p process) (delete-process process))
+             (when (process-live-p errproc) (delete-process errproc))
+             (unless (eq why 'stop)
+               (unless (string-empty-p carry) (keep carry))
+               (funcall finish (sort matches #'string<) (eq why 'timeout))))))
+      (let ((default-directory dir))
+        (setq errproc (make-pipe-process :name "superchat-stderr" :buffer nil
+                                         :noquery t :sentinel #'ignore :filter #'ignore))
+        (condition-case err
+            (setq process
+                  (make-process
+                   :name "superchat-process" :buffer nil :command command
+                   :connection-type 'pipe :noquery t :file-handler t :stderr errproc
+                   :filter (lambda (_ text)
+                             (unless ended
+                               (let* ((parts (split-string (concat carry text) "\0"))
+                                      (tail (last parts)))
+                                 (setq carry (car tail))
+                                 (while (cdr parts) (keep (pop parts))))))
+                   :sentinel (lambda (proc _) (unless (process-live-p proc) (end nil)))))
+          (error (delete-process errproc) (signal (car err) (cdr err)))))
+      (setq timer (run-at-time (max 0.1 (- deadline (float-time))) nil (lambda () (end 'timeout))))
+      (when (process-live-p process) (process-send-eof process))
+      (lambda () (end 'stop)))))
 
 
 (defun superchat-tools--matches (text)
@@ -668,10 +691,10 @@ is too long, until more than LIMIT matches, DEADLINE or four times
 `superchat-tool-max-chars' of output.  Call FINISH once with the output and why
 it ended, as `superchat-tools--spawn' says, or with a message for an error
 after the first batch.  Return a function that stops it."
-  (let ((output "") (found 0) (status 1) stop)
+  (let ((dir default-directory) (output "") (found 0) (status 1) stop)
     (cl-labels
         ((run (files)
-           (let ((batch nil) (size 0))
+           (let ((default-directory dir) (batch nil) (size 0) (batch-found 0) (scanned 1))
              (while (and files (or (null batch) (< (+ size (length (car files))) 100000)))
                (cl-incf size (1+ (length (car files))))
                (push (pop files) batch))
@@ -687,8 +710,13 @@ after the first batch.  Return a function that stops it."
                                (condition-case err (run files)
                                  (error (funcall finish output (error-message-string err))))
                              (funcall finish output (if (integerp why) status why))))
-                         (lambda () (> (+ found (superchat-tools--matches (buffer-string)))
-                                       limit)))))))
+                         (lambda ()
+                           (save-excursion
+                             (let ((end (progn (goto-char (point-max)) (line-beginning-position))))
+                               (goto-char scanned)
+                               (while (re-search-forward "\0[0-9]+:" end t) (cl-incf batch-found))
+                               (setq scanned end)))
+                           (> (+ found batch-found) limit)))))))
       (run files)
       (lambda () (funcall stop)))))
 
@@ -738,31 +766,40 @@ after the first batch.  Return a function that stops it."
                     (deadline (+ (float-time) 10))
                     (limit (superchat-tools--count (plist-get args :limit) 100))
                     (context (truncate (superchat-tools--number (plist-get args :context) 0)))
-                    (files (cond ((file-directory-p path)
-                                  (superchat-tools--files path (plist-get args :glob) deadline))
-                                 ((file-exists-p path) (list (file-name-nondirectory path)))
-                                 (t (error "No such file or directory: %s" (plist-get args :path)))))
+                    (is-dir (file-directory-p path))
+                    (_ (unless (or is-dir (file-exists-p path))
+                         (error "No such file or directory: %s" (plist-get args :path))))
                     ;; The path the permission was decided for: grep runs in it.
-                    (default-directory (file-name-as-directory
-                                        (if (file-directory-p path) path (file-name-directory path)))))
-               (if (null files)
-                   (funcall done (superchat-tools--grep-result "" 1 limit deadline))
-                 (superchat-tools--grep
-                  (append (list "-nHIs" "--null" (if (plist-get args :literal) "-F" "-E"))
-                          (and (plist-get args :ignore_case) '("-i"))
-                          (and (> context 0) (list (format "-C%d" context)))
-                          (list "-e" (plist-get args :pattern)))
-                  files limit deadline
-                  (lambda (output why)
-                    ;; This runs in grep's sentinel: a signal here reaches no one.
-                    (let ((result (and (not (stringp why))
-                                       (condition-case err
-                                           (superchat-tools--grep-result output why limit deadline)
-                                         (error (setq why (error-message-string err)) nil)))))
-                      (if (stringp why) (funcall done nil why) (funcall done result)))))))))
+                    (search-dir (file-name-as-directory
+                                 (if is-dir path (file-name-directory path))))
+                    (switches (append (list "-nHIs" "--null" (if (plist-get args :literal) "-F" "-E"))
+                                      (and (plist-get args :ignore_case) '("-i"))
+                                      (and (> context 0) (list (format "-C%d" context)))
+                                      (list "-e" (plist-get args :pattern))))
+                    (stopped nil) (stop nil))
+               (cl-flet ((run (files late)
+                           (unless stopped
+                             (let ((default-directory search-dir)
+                                   (end (if late 0 deadline)))
+                               (if (null files)
+                                   (funcall done (superchat-tools--grep-result "" 1 limit end))
+                                 (setq stop
+                                       (superchat-tools--grep
+                                        switches files limit deadline
+                                        (lambda (output why)
+                                          ;; This runs in grep's sentinel: a signal here reaches no one.
+                                          (let ((result (and (not (stringp why))
+                                                             (condition-case err
+                                                                 (superchat-tools--grep-result output why limit end)
+                                                               (error (setq why (error-message-string err)) nil)))))
+                                            (if (stringp why) (funcall done nil why) (funcall done result)))))))))))
+                 (if is-dir
+                     (setq stop (superchat-tools--files path (plist-get args :glob) deadline #'run))
+                   (run (list (file-name-nondirectory path)) nil))
+                 (lambda () (setq stopped t) (when stop (funcall stop)))))))
 
 (superchat-tool-define
- "find" :class 'read
+ "find" :class 'read :async t
  :description (superchat-tools--describe
                "Find files whose path matches a glob: without / it matches names at any depth"
                "(*.el), with / the path relative to PATH (src/**/*.ts). Paths come relative to PATH."
@@ -771,21 +808,30 @@ after the first batch.  Return a function that stops it."
  :args '((:name "pattern" :type string :description "Glob" :required t)
          (:name "path" :type string :description "Directory to search, default the project")
          (:name "limit" :type number :description "Most results, default 1000"))
- :function (lambda (args)
+ :function (lambda (args done)
              (let* ((path (superchat-tools--path (or (plist-get args :path) ".")))
                     (deadline (+ (float-time) 10))
-                    (limit (superchat-tools--count (plist-get args :limit) 1000))
-                    (files (if (file-directory-p path)
-                               (superchat-tools--files path (plist-get args :pattern) deadline t)
-                             (error "Not a directory: %s" (plist-get args :path))))
-                    (joined (superchat-tools--join (take limit files))))
-               (superchat-tools--noted
-                (if files (car joined) "No files found matching pattern")
-                (list (and (> (length files) limit)
-                           (format "%d results limit reached. Use limit=%d for more, or refine pattern"
-                                   limit (* 2 limit)))
-                      (cdr joined)
-                      (and (>= (float-time) deadline) superchat-tools--late))))))
+                    (limit (superchat-tools--count (plist-get args :limit) 1000)))
+               (unless (file-directory-p path)
+                 (error "Not a directory: %s" (plist-get args :path)))
+               (superchat-tools--files
+                path (plist-get args :pattern) deadline
+                (lambda (files late)
+                  (let* ((shown (mapcar (lambda (name)
+                                          (if (file-directory-p (expand-file-name name path))
+                                              (concat name "/") name))
+                                        (take limit files)))
+                         (joined (superchat-tools--join shown)))
+                    (funcall done
+                             (superchat-tools--noted
+                              (if files (car joined) "No files found matching pattern")
+                              (list (and (> (length files) limit)
+                                         (format "%d results limit reached. Use limit=%d for more, or refine pattern"
+                                                 limit (* 2 limit)))
+                                    (cdr joined)
+                                    (and (or late (>= (float-time) deadline))
+                                         superchat-tools--late))))))
+                t))))
 
 ;;; Changing
 
@@ -827,36 +873,37 @@ Case and overlapping occurrences count."
         (replace-match new t t)
         (undo-boundary)))))
 
-(defun superchat-tools--save (unsaved)
+(defun superchat-tools--save (unsaved on-done)
   "Save the current buffer to its file, unless it visits none or UNSAVED, the
 person's own changes it held before the tool changed it, which are theirs to
-save.  Return the notices to add to the result: of the save, then of the
-lint of what was saved."
+save.  Call ON-DONE with the notices of the save and its lint; return a
+function that stops an asynchronous lint, or nil."
   (cond
-   ((not buffer-file-name) nil)
-   (unsaved (list "Not saved: the buffer held unsaved changes of the person's; they save it"))
+   ((not buffer-file-name) (funcall on-done nil) nil)
+   (unsaved (funcall on-done (list "Not saved: the buffer held unsaved changes of the person's; they save it")) nil)
    (t (let ((before (buffer-substring-no-properties (point-min) (point-max))))
         (make-directory (file-name-directory buffer-file-name) t)
         (unless (file-exists-p buffer-file-name) (set-buffer-modified-p t))
         ;; Quiet: a save message in the echo area for each change is noise.
         (let ((require-final-newline nil) (make-backup-files nil) (save-silently t))
           (save-buffer))
-        (cons (unless (string= before (buffer-substring-no-properties (point-min) (point-max)))
-                "Saving changed the text (a hook of the person's, such as a formatter); read it before the next edit")
-              (superchat-lint-check buffer-file-name))))))
+        (let ((changed (unless (string= before (buffer-substring-no-properties (point-min) (point-max)))
+                         "Saving changed the text (a hook of the person's, such as a formatter); read it before the next edit")))
+          (superchat-lint-check buffer-file-name
+                                (lambda (lint) (funcall on-done (cons changed lint)))))))))
 
-(defun superchat-tools--change (path name function)
+(defun superchat-tools--change (path name function on-done)
   "Call FUNCTION in buffer NAME, or in the buffer visiting PATH (visited when
-none does), then save it; the notices of the save and its lint."
+none does), then save and lint it; call ON-DONE with the notices."
   (cl-flet ((change () (let ((unsaved (and buffer-file-name (buffer-modified-p))))
                          (funcall function)
-                         (superchat-tools--save unsaved))))
+                         (superchat-tools--save unsaved on-done))))
     (if name
         (with-current-buffer (superchat-tools--buffer name) (change))
       (superchat-tools--visit (superchat-tools--path path) #'change))))
 
 (superchat-tool-define
- "edit" :class 'write
+ "edit" :class 'write :async t
  :description (superchat-tools--describe
                "Replace OLD by NEW in a file, or in an Emacs buffer, and save it."
                "OLD must occur exactly once. The person can undo it in the file's buffer.")
@@ -864,40 +911,42 @@ none does), then save it; the notices of the save and its lint."
          (:name "buffer" :type string :description "Buffer to edit; or give path")
          (:name "old" :type string :description "Text to replace, exactly once" :required t)
          (:name "new" :type string :description "Replacement" :required t))
- :function (lambda (args)
+ :function (lambda (args done)
              (let ((path (plist-get args :path)) (name (plist-get args :buffer)))
                (superchat-tools--either path name)
                (when (and path (not (find-buffer-visiting (superchat-tools--path path)))
                           (not (file-exists-p (superchat-tools--path path))))
                  (error "No such file: %s" path))
-               (superchat-tools--noted
-                (format "Replaced 1 block in %s." (or name path))
-                (superchat-tools--change
-                 path name (lambda () (superchat-tools--replace (plist-get args :old)
-                                                                (plist-get args :new))))))))
+               (superchat-tools--change
+                path name (lambda () (superchat-tools--replace (plist-get args :old)
+                                                               (plist-get args :new)))
+                (lambda (notices)
+                  (funcall done (superchat-tools--noted
+                                 (format "Replaced 1 block in %s." (or name path)) notices)))))))
 
 (superchat-tool-define
- "write" :class 'write
+ "write" :class 'write :async t
  :description (superchat-tools--describe
                "Make CONTENT the whole text of a file, created with its directory if it does"
                "not exist, and save it.")
  :args '((:name "path" :type string :description "File to write" :required t)
          (:name "content" :type string :description "The whole new content" :required t))
- :function (lambda (args)
-             (let ((content (plist-get args :content)))
-               (superchat-tools--noted
-                (format "Wrote %d characters to %s." (length content) (plist-get args :path))
-                (superchat-tools--change
-                 (plist-get args :path) nil
-                 (lambda ()
-                   ;; A new file in a new directory is visited read-only.
-                   (unless (file-exists-p buffer-file-name) (setq buffer-read-only nil))
-                   (save-restriction
-                     (widen)
-                     (undo-boundary)
-                     (erase-buffer)
-                     (insert content)
-                     (undo-boundary))))))))
+ :function (lambda (args done)
+             (let ((content (plist-get args :content)) (path (plist-get args :path)))
+               (superchat-tools--change
+                path nil
+                (lambda ()
+                  ;; A new file in a new directory is visited read-only.
+                  (unless (file-exists-p buffer-file-name) (setq buffer-read-only nil))
+                  (save-restriction
+                    (widen)
+                    (undo-boundary)
+                    (erase-buffer)
+                    (insert content)
+                    (undo-boundary)))
+                (lambda (notices)
+                  (funcall done (superchat-tools--noted
+                                 (format "Wrote %d characters to %s." (length content) path) notices)))))))
 
 ;;; Executing
 

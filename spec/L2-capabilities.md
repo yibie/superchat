@@ -166,7 +166,8 @@ Three levels: `read-only`, `ask` (the default), `auto`. A tool has a class:
   message: `(funcall DONE nil "what went wrong")`. A signal raised
   before it returns counts as an error result, also when DONE was already
   called: the signal is the result. Emacs stays usable while an
-  asynchronous tool runs. `shell` and `grep` are asynchronous; the
+  asynchronous tool runs. `shell`, `grep`, `find`, `edit` and `write` are
+asynchronous (`edit` and `write` run asynchronously when a lint command runs); the
   others are plain Lisp and return at once (`eval_elisp` runs Lisp, which
   cannot be made asynchronous: `C-g` interrupts it).
 - `superchat-tool-tape` (a `defvar`): bound to the timeline name while a
@@ -263,7 +264,7 @@ Built-in tools, and no others:
 |---|---|---|---|
 | `read` | read | `path` or `buffer`, `offset` opt, `limit` opt | lines of a file or a buffer, or the entries of a directory, as Reading says |
 | `grep` | read | `pattern`, `path` opt, `glob` opt, `ignore_case` opt, `literal` opt, `context` opt, `limit` opt | matching lines of files, as Searching says; asynchronous |
-| `find` | read | `pattern`, `path` opt, `limit` opt | files whose path matches the glob PATTERN, as Searching says |
+| `find` | read | `pattern`, `path` opt, `limit` opt | files whose path matches the glob PATTERN, as Searching says; asynchronous |
 | `edit` | write | `path` or `buffer`, `old`, `new` | replace OLD by NEW and save, as Changing says |
 | `write` | write | `path`, `content` | CONTENT becomes the whole text of the file PATH, saved |
 | `eval_elisp` | exec | `code` | read every form in CODE, evaluate in order with `debug-on-error`, `debug-on-signal` and `debug-on-quit` nil, return what was printed to `*Messages*` meanwhile, then the value of each form printed with `print-circle` non-nil and without its strings' text properties, one line each in order, a newline inside a value written `\n`; an error is the call's result, never the debugger, which would hold the run until the person leaves it |
@@ -321,10 +322,9 @@ the call was outside the project.
 ### Searching
 
 - `grep` and `find` take PATH, default the project. The files
-  `grep` and `find` look at are the project's files as `project-files`
-  gives them (so `.gitignore` counts) when PATH is the project or inside
-  it, else every file under PATH by `directory-files-recursively`; nothing
-  under a `.git`. A GLOB without `/` matches a file's name at any depth,
+  `grep` and `find` look at are listed asynchronously: by `git ls-files`
+  (so `.gitignore` counts) when PATH is a Git project or inside it, else
+  by `find`; nothing under a `.git`. A GLOB without `/` matches a file's name at any depth,
   one with `/` its path relative to PATH; `*` and `?` stay within a
   directory, `**` crosses them, `{a,b}` is either, `[...]` a class.
 - `grep` filters those files by GLOB in Lisp, leaves out symbolic links
@@ -400,12 +400,14 @@ After `edit` or `write` saves a file, the checks run in its buffer and what
 they find follows the tool's result as notices, `[Lint: …]`, so the model
 fixes it in the same round. A lint never refuses a change.
 
-- `(superchat-lint-check FILE)` → the lines found, each `Lint: …`: built
+- `(superchat-lint-check FILE &optional ON-DONE)` → the lines found, each `Lint: …`: built
   in, an Emacs Lisp buffer whose brackets or strings do not balance
   (`check-parens`, with the line), and up to three lines holding a control,
   private-use or replacement character; then each function of
   `superchat-lint-functions` (a `defvar`), called with FILE, returning nil or
-  lines. A check that signals is reported as a line, not raised.
+  lines. A check that signals is reported as a line, not raised. With ON-DONE,
+  command checks run asynchronously, ON-DONE gets the lines once, and a stop
+  function is returned (nil when all checks ran synchronously).
 - Before those functions, the buffer's `superchat-lint-project-command` (a
   `defvar`, nil), set by a project's `.dir-locals.el` and not safe as a
   local variable, runs as `superchat-lint-command` would for every file, in

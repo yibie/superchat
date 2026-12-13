@@ -960,6 +960,16 @@ DIR is no project: the .git is in a subdirectory."
     (should (string-match-p "Not a directory" (superchat-test-tools--err "find" :pattern "*"
                                                                          :path "a.txt")))))
 
+(ert-deftest superchat-tools-find-does-not-block-emacs ()
+  (superchat-test-tools--in-scope
+    (superchat-test-tools--write dir "a.txt" "needle\n")
+    (let (got)
+      (superchat-tool-call "t" '(:id "s" :name "find" :args (:pattern "*.txt"))
+                           (lambda (e) (setq got e)))
+      (should-not got)
+      (superchat-test-wait (lambda () got))
+      (should (equal (plist-get got :text) "a.txt")))))
+
 (ert-deftest superchat-tools-read-a-directory-lists-it ()
   (superchat-test-tools--in-scope
     (superchat-test-tools--write dir "b.txt" "")
