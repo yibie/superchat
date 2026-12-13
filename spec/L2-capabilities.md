@@ -169,7 +169,7 @@ Three levels: `read-only`, `ask` (the default), `auto`. A tool has a class:
   asynchronous tool runs. `shell`, `grep`, `find`, `edit` and `write` are
 asynchronous (`edit` and `write` run asynchronously when a lint command runs); the
   others are plain Lisp and return at once (`eval_elisp` runs Lisp, which
-  cannot be made asynchronous: `C-g` interrupts it).
+  cannot be made asynchronous: `C-g` or `superchat-eval-seconds` stops it).
 - `superchat-tool-tape` (a `defvar`): bound to the timeline name while a
   tool's function runs, for the tools that need it.
 - A tool defined `:deferred t` is offered only on a timeline where
@@ -267,7 +267,7 @@ Built-in tools, and no others:
 | `find` | read | `pattern`, `path` opt, `limit` opt | files whose path matches the glob PATTERN, as Searching says; asynchronous |
 | `edit` | write | `path` or `buffer`, `old`, `new` | replace OLD by NEW and save, as Changing says |
 | `write` | write | `path`, `content` | CONTENT becomes the whole text of the file PATH, saved |
-| `eval_elisp` | exec | `code` | read every form in CODE, evaluate in order with `debug-on-error`, `debug-on-signal` and `debug-on-quit` nil, return what was printed to `*Messages*` meanwhile, then the value of each form printed with `print-circle` non-nil and without its strings' text properties, one line each in order, a newline inside a value written `\n`; an error is the call's result, never the debugger, which would hold the run until the person leaves it |
+| `eval_elisp` | exec | `code` | read every form in CODE, evaluate in order with `debug-on-error`, `debug-on-signal` and `debug-on-quit` nil, return what was printed to `*Messages*` meanwhile, then the value of each form printed with `print-circle` non-nil and without its strings' text properties, one line each in order, a newline inside a value written `\n`; an error is the call's result, never the debugger, which would hold the run until the person leaves it; after `superchat-eval-seconds` (a `defvar`, 30) it is stopped: the error `Stopped after N seconds` |
 | `describe` | read, deferred | `prefix`, `query`, `function` or `buffer`, each opt | what this Emacs can do, from its documentation: for PREFIX its functions, those named with `--` only counted unless PREFIX has `--`, listed when at most 30 or when any word of QUERY matches the name or first doc line, more words first, else counted by the group of the next name part; for FUNCTION its arglist and documentation; for BUFFER its major mode and the commands its local keymap binds; a list of more than 30 shows 30 and says how many more; each function as its name, `*` when a command, its global keys and first doc line |
 | `shell` | exec | `command`, `timeout` opt | run through `shell-file-name` with no input, at most TIMEOUT seconds (default `superchat-shell-seconds`), return the end of the output and the exit status, as Running says; asynchronous |
 

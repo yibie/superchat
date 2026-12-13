@@ -950,12 +950,15 @@ none does), then save and lint it; call ON-DONE with the notices."
 
 ;;; Executing
 
+(defvar superchat-eval-seconds 30
+  "Seconds `eval_elisp' runs before a process outside Emacs stops it.")
+
 (superchat-tool-define
  "eval_elisp" :class 'exec
- :description "Evaluate Emacs Lisp forms in order (lexical binding) in the running Emacs. Returns what was messaged, then the value of each form, one line each. Files go through read, edit and the other file tools; outside programs through shell."
+ :description "Evaluate Emacs Lisp forms in order (lexical binding) in the running Emacs. Returns what was messaged, then the value of each form, one line each. Emacs waits while they run: code still running after superchat-eval-seconds is stopped, so every loop must end. Files go through read, edit and the other file tools; outside programs through shell."
  :args '((:name "code" :type string :description "One or more forms" :required t))
  :function (lambda (args)
-             (let ((forms nil) (values nil)
+             (let ((forms nil) (values nil) (stopped (list nil))
                    (log (get-buffer-create "*Messages*")))
                (with-temp-buffer
                  (insert (plist-get args :code))
@@ -966,11 +969,32 @@ none does), then save and lint it; call ON-DONE with the notices."
                              (error (error "Cannot read the code after character %d: %s"
                                            (point) (error-message-string err))))
                            forms))))
-               (let ((from (with-current-buffer log (copy-marker (point-max)))))
-                 ;; The debugger would hold the run, and Emacs with it, until
-                 ;; the person leaves it: an error is the result instead.
-                 (let ((debug-on-error nil) (debug-on-signal nil) (debug-on-quit nil))
-                   (dolist (form (nreverse forms)) (push (eval form t) values)))
+               (let ((from (with-current-buffer log (copy-marker (point-max))))
+                     ;; No timer runs while Lisp runs, so a process sends the
+                     ;; signal that `debug-on-event' turns into a quit, which
+                     ;; `inhibit-quit' cannot hold.  It sends it again each
+                     ;; second until deleted, in case one is lost.
+                     (watchdog (let ((default-directory temporary-file-directory))
+                                 (make-process
+                                  :name "superchat-watchdog" :noquery t :connection-type 'pipe
+                                  :command (list "sh" "-c" (format "sleep %s; while kill -s USR1 %d; do sleep 1; done"
+                                                                   superchat-eval-seconds (emacs-pid)))))))
+                 (unwind-protect
+                     ;; The debugger would hold the run, and Emacs with it, until
+                     ;; the person leaves it: an error is the result instead.
+                     ;; Only the signal sets `debug-on-quit', and it asks for the
+                     ;; debugger too.  `signal-hook-function' sees the quit before
+                     ;; any handler of the code could catch it; the person's C-g
+                     ;; goes on to `superchat-tool-call'.
+                     (when (catch stopped
+                             (let* ((stop (lambda (&rest _) (when debug-on-quit (throw stopped t))))
+                                    (debug-on-error nil) (debug-on-signal nil) (debug-on-quit nil)
+                                    (debug-on-next-call nil) (debug-on-event 'sigusr1)
+                                    (debugger stop) (signal-hook-function stop))
+                               (dolist (form (nreverse forms)) (push (eval form t) values))))
+                       (error "Stopped after %s seconds: Emacs waits while the code runs"
+                              superchat-eval-seconds))
+                   (delete-process watchdog))
                  (concat (with-current-buffer log (buffer-substring-no-properties from (point-max)))
                          (let ((print-escape-newlines t) (print-circle t))
                            (mapconcat (lambda (v) (prin1-to-string (superchat-tool-plain v)))

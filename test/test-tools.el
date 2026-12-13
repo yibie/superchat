@@ -369,6 +369,33 @@
                                                :code "(list debug-on-error debug-on-signal debug-on-quit)")
                      "(nil nil nil)")))))
 
+(ert-deftest superchat-tools-eval-elisp-stopped-after-its-seconds ()
+  (superchat-test-tools--in-scope
+    (let ((superchat-eval-seconds 0.1)
+          (start (float-time)))
+      ;; The loop that once held Emacs: `ignore-errors' swallows the end of
+      ;; file that was meant to end `while t'.
+      (should (equal (superchat-test-tools--err
+                      "eval_elisp"
+                      :code "(with-temp-buffer (insert \"(a) (b)\") (goto-char (point-min))
+  (let (res)
+    (condition-case e
+        (while t (push (list (line-number-at-pos (point)) (ignore-errors (car (read (current-buffer))))) res))
+      (error (list 'stopped-at e)))))")
+                     "Error: Stopped after 0.1 seconds: Emacs waits while the code runs"))
+      ;; Code that catches the quit itself, and code that turns quitting off.
+      (dolist (code '("(while t (condition-case nil (dotimes (_ 1000)) (t nil)))"
+                      "(let ((inhibit-quit t)) (while t))"
+                      "(funcall (byte-compile (lambda () (while t))))"))
+        (should (string-match-p "\\`Error: Stopped after" (superchat-test-tools--err "eval_elisp" :code code))))
+      (should (< (- (float-time) start) 5))
+      ;; Nothing is left asking for the debugger, and the next call runs.
+      (should-not (or debug-on-next-call debug-on-quit))
+      (should (equal (superchat-test-tools--ok "eval_elisp" :code "(+ 1 2)") "3"))
+      ;; The person's C-g is still theirs.
+      (should (equal (superchat-test-tools--err "eval_elisp" :code "(setq quit-flag t) (while t)")
+                     "Interrupted by the user.")))))
+
 (ert-deftest superchat-tools-shell ()
   (superchat-test-tools--in-scope
     (let ((text (superchat-test-tools--ok "shell" :command "echo hi; pwd")))
